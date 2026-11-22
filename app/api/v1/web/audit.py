@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, Query, HTTPException
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel import select
-from sqlalchemy import func
+from sqlalchemy import case, func
 from typing import List, Optional, Dict, Any
 from datetime import datetime, date
 
@@ -102,16 +102,35 @@ async def get_attendance_sessions(
     stmt = base_stmt.order_by(AttendanceSession.date.desc(), AttendanceSession.id.desc()).offset(skip).limit(size)
     results = (await db.exec(stmt)).all()
 
+    # Aggregate attendance counts for the whole page in one query rather than
+    # issuing one status lookup per session (N+1 round trips).
+    session_ids = [sess.id for sess, *_ in results]
+    counts_by_session = {}
+    if session_ids:
+        counts_stmt = (
+            select(
+                AttendanceRecord.session_id,
+                func.count(AttendanceRecord.id),
+                func.coalesce(func.sum(case((AttendanceRecord.status == AttendanceStatus.PRESENT, 1), else_=0)), 0),
+                func.coalesce(func.sum(case((AttendanceRecord.status == AttendanceStatus.ABSENT, 1), else_=0)), 0),
+                func.coalesce(func.sum(case((AttendanceRecord.status == AttendanceStatus.LEAVE, 1), else_=0)), 0),
+            )
+            .where(AttendanceRecord.session_id.in_(session_ids))
+            .group_by(AttendanceRecord.session_id)
+        )
+        for session_id, total, present, absent, leave in (await db.exec(counts_stmt)).all():
+            counts_by_session[session_id] = (total, present, absent, leave)
+
     items = []
     for sess, teacher, subject, section, term in results:
-        rec_stmt = select(AttendanceRecord.status).where(AttendanceRecord.session_id == sess.id)
-        statuses = (await db.exec(rec_stmt)).all()
-
-        total_st = len(statuses)
-        pres_ct = sum(1 for st in statuses if st == AttendanceStatus.PRESENT)
-        abs_ct = sum(1 for st in statuses if st == AttendanceStatus.ABSENT)
-        leave_ct = sum(1 for st in statuses if st == AttendanceStatus.LEAVE)
+        total_st, pres_ct, abs_ct, leave_ct = counts_by_session.get(sess.id, (0, 0, 0, 0))
         pct = round((pres_ct / total_st * 100.0), 1) if total_st > 0 else 0.0
+
+        status_str = sess.status.value if hasattr(sess.status, "value") else str(sess.status)
+        if not sess.is_held and sess.reason_not_held:
+            r_lower = sess.reason_not_held.lower()
+            if "postpone" in r_lower or "reschedule" in r_lower:
+                status_str = "POSTPONED"
 
         items.append(AttendanceSessionItemResponse(
             id=sess.id,
@@ -127,7 +146,7 @@ async def get_attendance_sessions(
             term_name=term.name if term else None,
             duration_periods=sess.duration_periods,
             mode=sess.mode.value if hasattr(sess.mode, "value") else str(sess.mode),
-            status=sess.status.value if hasattr(sess.status, "value") else str(sess.status),
+            status=status_str,
             total_students=total_st,
             present_count=pres_ct,
             absent_count=abs_ct,
@@ -135,15 +154,26 @@ async def get_attendance_sessions(
             attendance_percentage=pct,
             submitted_at=sess.submitted_at,
             created_at=sess.created_at,
+            is_held=sess.is_held,
+            reason_not_held=sess.reason_not_held,
         ))
 
     # Summary metrics for today
     today_date = date.today()
-    today_sessions = (await db.exec(select(AttendanceSession.id).where(AttendanceSession.date == today_date))).all()
-    today_rec_stmt = select(AttendanceRecord.status).where(AttendanceRecord.date == today_date)
-    today_statuses = (await db.exec(today_rec_stmt)).all()
-    today_tot = len(today_statuses)
-    today_pres = sum(1 for s in today_statuses if s == AttendanceStatus.PRESENT)
+    today_session_count = (
+        select(func.count(AttendanceSession.id))
+        .where(AttendanceSession.date == today_date)
+        .scalar_subquery()
+    )
+    today_summary_stmt = (
+        select(
+            today_session_count,
+            func.count(AttendanceRecord.id),
+            func.coalesce(func.sum(case((AttendanceRecord.status == AttendanceStatus.PRESENT, 1), else_=0)), 0),
+        )
+        .where(AttendanceRecord.date == today_date)
+    )
+    sessions_today, today_tot, today_pres = (await db.exec(today_summary_stmt)).one()
     today_pct = round((today_pres / today_tot * 100.0), 1) if today_tot > 0 else 0.0
 
     return PaginatedAttendanceSessionsResponse(
@@ -152,7 +182,7 @@ async def get_attendance_sessions(
         page=page,
         size=size,
         summary_today={
-            "sessions_today": len(today_sessions),
+            "sessions_today": sessions_today,
             "students_marked_today": today_tot,
             "present_today": today_pres,
             "overall_percentage_today": today_pct,
@@ -219,6 +249,12 @@ async def get_session_detail(
 
     pct = round((pres_ct / total_st * 100.0), 1) if total_st > 0 else 0.0
 
+    status_str = sess.status.value if hasattr(sess.status, "value") else str(sess.status)
+    if not sess.is_held and sess.reason_not_held:
+        r_lower = sess.reason_not_held.lower()
+        if "postpone" in r_lower or "reschedule" in r_lower:
+            status_str = "POSTPONED"
+
     session_item = AttendanceSessionItemResponse(
         id=sess.id,
         session_uuid=sess.session_uuid,
@@ -233,7 +269,7 @@ async def get_session_detail(
         term_name=term.name if term else None,
         duration_periods=sess.duration_periods,
         mode=sess.mode.value if hasattr(sess.mode, "value") else str(sess.mode),
-        status=sess.status.value if hasattr(sess.status, "value") else str(sess.status),
+        status=status_str,
         total_students=total_st,
         present_count=pres_ct,
         absent_count=abs_ct,
@@ -241,6 +277,8 @@ async def get_session_detail(
         attendance_percentage=pct,
         submitted_at=sess.submitted_at,
         created_at=sess.created_at,
+        is_held=sess.is_held,
+        reason_not_held=sess.reason_not_held,
     )
 
     return SessionDetailResponse(

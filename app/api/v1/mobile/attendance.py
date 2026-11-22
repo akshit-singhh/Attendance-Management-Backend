@@ -64,6 +64,12 @@ def merge_consecutive_schedule_slots(items: List[CourseScheduleResponse]) -> Lis
             merged[-1].duration_periods = (merged[-1].duration_periods or 1) + (item.duration_periods or 1)
             if not merged[-1].room and item.room:
                 merged[-1].room = item.room
+            if item.is_postponed:
+                merged[-1].is_postponed = True
+            if item.is_cancelled:
+                merged[-1].is_cancelled = True
+            if item.postponed_reason and not merged[-1].postponed_reason:
+                merged[-1].postponed_reason = item.postponed_reason
         else:
             merged.append(item)
 
@@ -95,6 +101,10 @@ def merge_consecutive_pending_classes(items: List[PendingClassResponse]) -> List
             merged[-1].duration_periods = (merged[-1].duration_periods or 1) + (item.duration_periods or 1)
             if not merged[-1].room and item.room:
                 merged[-1].room = item.room
+            if item.is_postponed:
+                merged[-1].is_postponed = True
+            if item.postponed_reason and not merged[-1].postponed_reason:
+                merged[-1].postponed_reason = item.postponed_reason
         else:
             merged.append(item)
 
@@ -139,6 +149,19 @@ async def get_daily_schedule(
     statement = statement.order_by(TimetableEntry.start_time)
     results = (await db.exec(statement)).all()
 
+    # Fetch today's attendance sessions to detect if any class was postponed or cancelled
+    today_date = datetime.now().date()
+    offering_ids = [offering.id for offering, _, _, _ in results]
+    session_status_map = {}
+    if offering_ids:
+        today_sess_stmt = select(AttendanceSession).where(
+            AttendanceSession.course_offering_id.in_(offering_ids),
+            AttendanceSession.date == today_date,
+            AttendanceSession.status != SessionStatus.DRAFT
+        )
+        for s in (await db.exec(today_sess_stmt)).all():
+            session_status_map[s.course_offering_id] = s
+
     schedule = []
     seen = set()
     # Results is a tuple of (CourseOffering, Subject, Section, TimetableEntry)
@@ -148,6 +171,19 @@ async def get_daily_schedule(
         if key in seen:
             continue
         seen.add(key)
+
+        sess = session_status_map.get(offering.id)
+        is_postp = False
+        is_canc = False
+        postp_reason = None
+        if sess and not sess.is_held:
+            reason_lower = (sess.reason_not_held or "").lower()
+            if "cancel" in reason_lower:
+                is_canc = True
+            else:
+                is_postp = True
+            postp_reason = sess.reason_not_held
+
         schedule.append(CourseScheduleResponse(
             course_offering_id=offering.id,
             subject_name=subject.name,
@@ -162,6 +198,9 @@ async def get_daily_schedule(
             duration_periods=1,
             batch_label=timetable_entry.batch_label,
             day_of_week=timetable_entry.day_of_week.value if hasattr(timetable_entry.day_of_week, "value") else str(timetable_entry.day_of_week),
+            is_postponed=is_postp,
+            is_cancelled=is_canc,
+            postponed_reason=postp_reason,
         ))
         
     return merge_consecutive_schedule_slots(schedule)
@@ -209,14 +248,23 @@ async def get_pending_classes(
     min_date = today - timedelta(days=60)
     offering_ids = [co.id for co, _, _, _ in all_tts]
     existing_sessions = set()
+    cancelled_sessions = set()
+    postponed_sessions = {}
     if offering_ids:
-        sess_stmt = select(AttendanceSession.course_offering_id, AttendanceSession.date).where(
+        sess_stmt = select(AttendanceSession).where(
             AttendanceSession.course_offering_id.in_(offering_ids),
             AttendanceSession.date >= min_date,
             AttendanceSession.status != SessionStatus.DRAFT
         )
-        for row in (await db.exec(sess_stmt)).all():
-            existing_sessions.add((row[0], row[1]))
+        for s in (await db.exec(sess_stmt)).all():
+            if s.is_held and s.status == SessionStatus.SUBMITTED:
+                existing_sessions.add((s.course_offering_id, s.date))
+            elif not s.is_held:
+                reason_lower = (s.reason_not_held or "").lower()
+                if "cancel" in reason_lower:
+                    cancelled_sessions.add((s.course_offering_id, s.date))
+                else:
+                    postponed_sessions[(s.course_offering_id, s.date)] = s.reason_not_held or "Postponed (Make-up Due)"
 
     pending = []
     # Check past 60 days for unmarked past sessions
@@ -235,9 +283,17 @@ async def get_pending_classes(
             if day_offset == 0 and tte.start_time > now.time():
                 continue
 
-            # Check if attendance session was already submitted
+            # Check if attendance session was already submitted and held
             if (co.id, target_date) in existing_sessions:
                 continue
+
+            # Check if session was CANCELLED (permanently excluded from Pending)
+            if (co.id, target_date) in cancelled_sessions:
+                continue
+
+            # Check if this session was POSTPONED (awaiting make-up)
+            is_postp = (co.id, target_date) in postponed_sessions
+            postp_reason = postponed_sessions.get((co.id, target_date))
 
             pending.append(PendingClassResponse(
                 course_offering_id=co.id,
@@ -254,6 +310,8 @@ async def get_pending_classes(
                 is_expiring_soon=False,
                 duration_periods=1,
                 batch_label=tte.batch_label,
+                is_postponed=is_postp,
+                postponed_reason=postp_reason,
             ))
 
     return merge_consecutive_pending_classes(pending)
@@ -416,6 +474,19 @@ async def sync_offline_attendance(
         .order_by(AttendanceSession.id.desc())
     )
     existing_session = (await db.exec(duplicate_check_stmt)).first()
+
+    # Also check if there was a previously postponed session for this slot
+    if not existing_session:
+        postp_check_stmt = (
+            select(AttendanceSession)
+            .where(
+                AttendanceSession.course_offering_id == payload.course_offering_id,
+                AttendanceSession.date == payload.date,
+                AttendanceSession.is_held == False
+            )
+            .order_by(AttendanceSession.id.desc())
+        )
+        existing_session = (await db.exec(postp_check_stmt)).first()
 
     # 4. Fetch current real-time enrollment to detect Stale Lists
     enrolled_stmt = select(StudentSubjectMap.student_id).where(
@@ -887,9 +958,13 @@ async def postpone_class(
         )
         enrolled_student_ids = (await db.exec(student_query)).all()
 
+        is_cancelled = "cancel" in reason.lower()
+        action_title = "Cancelled" if is_cancelled else "Postponed"
+        action_word = "cancelled" if is_cancelled else "postponed"
+
         if enrolled_student_ids:
-            title = f"Class Postponed: {subject_code}" if subject_code else "Class Postponed"
-            message = f"Your {subject_name} class on {date_str} has been postponed. Reason: {reason}."
+            title = f"Class {action_title}: {subject_code}" if subject_code else f"Class {action_title}"
+            message = f"Your {subject_name} class on {date_str} has been {action_word}. Reason: {reason}."
             await notify_users(
                 db=db,
                 background_tasks=background_tasks,
@@ -906,7 +981,7 @@ async def postpone_class(
 
     return {
         "status": "success",
-        "message": f"Class on {payload.date.strftime('%a, %d %b')} has been postponed."
+        "message": f"Class on {payload.date.strftime('%a, %d %b')} has been marked as {action_word}."
     }
 
 

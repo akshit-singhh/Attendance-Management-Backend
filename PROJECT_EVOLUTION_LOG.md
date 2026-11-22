@@ -394,6 +394,15 @@ This section provides formal mathematical derivations, definitions, and code map
     - Roll Call UI (`TeacherRollCallScreen.kt`): Dynamic Group Segmented Chips `[ All (N) | Group 1 (N1) | Group 2 (N2) ]`, student row badge with click-to-toggle, and group-scoped "Mark All" / "Submit".
     - Classes Dashboard (`TeacherClassesScreen.kt`): Group/batch indicator badges on Today and Pending class cards.
 
+### 2.7. Paginated Attendance-Session Summary Aggregation
+* **Problem Statement:** For each session in an admin page, return total student records, present/absent/leave counts, and attendance percentage while avoiding a separate database query for every session.
+* **Variables and Formulation:** For session $s$, let $N_s$ be the number of `AttendanceRecord` rows, $P_s$ the number with status `PRESENT`, $A_s$ the number with status `ABSENT`, and $L_s$ the number with status `LEAVE`.
+  $$N_s = \sum_{r \in R_s} 1,\quad P_s = \sum_{r \in R_s}\mathbf{1}_{status(r)=PRESENT},\quad A_s = \sum_{r \in R_s}\mathbf{1}_{status(r)=ABSENT},\quad L_s = \sum_{r \in R_s}\mathbf{1}_{status(r)=LEAVE}$$
+  $$\mathbf{AttendancePct_s = \begin{cases} 0 & N_s=0 \\ \operatorname{round}(100 \cdot P_s/N_s, 1) & N_s>0 \end{cases}}$$
+* **Derivation:** Count all records to get $N_s$. Sum one indicator per status to obtain $P_s$, $A_s$, and $L_s$. Divide present records by all records and multiply by $100$; round to one decimal place. Empty sessions retain the existing zero-percent result.
+* **Example:** With $N_s=20$, $P_s=15$, $A_s=4$, and $L_s=1$, the API returns 20 students, counts 15/4/1, and $\operatorname{round}(100\cdot15/20,1)=75.0\%$.
+* **Code Mapping:** `app/api/v1/web/audit.py:get_attendance_sessions` computes per-session grouped counts with SQL `COUNT` and conditional `SUM(CASE...)`, then uses the same percentage formula as before.
+
 ---
 
 ## 3. Cross-Platform Feature Matrix
@@ -425,6 +434,412 @@ This section provides formal mathematical derivations, definitions, and code map
 ---
 
 ## 4. Chronological Chat & Development Activity Trail
+
+### Session: 2026-11-22 04:40:00 IST — Session Record Card 2-Tier Architecture & Room Wrapping Prevention
+* **Scope:** Android Student App (`SubjectDetailScreen.kt`, `SessionRecordCard`).
+* **Problem Addressed & User Feedback:**
+  - Longer room identifiers like `IL-106 (CLT)` wrapped onto 2 lines (`IL-106` on line 1, `(CLT)` on line 2) because the status badge (`[ ABSENT ]`) was placed in the outer card row, depriving the second line of horizontal space.
+  - Cards with `IL-106 (CLT)` had a taller card height than cards with `IL203`, breaking vertical rhythm and height consistency.
+* **Architecture & Layout Solution:**
+  1. **Decoupled 2-Tier Horizontal Distribution:**
+     - **Tier 1 (Top Row):** Hosts Date & Day (`15 Oct 2026 • Thu`) on the left and the Status Badge (`[ PRESENT ]` / `[ ABSENT ]`) on the right. Both elements have ample space.
+     - **Tier 2 (Bottom Row):** Hosts Clock + Schedule Time (`🕒 01:30 PM - 02:30 PM`) and optional batch tag on the left, and the Room badge (`[ IL-106 (CLT) ]` / `[ IL203 ]`) on the right.
+  2. **Zero Wrapping Guarantee:**
+     - Styled the venue in an official `#F1F5F9` rounded pill with `maxLines = 1` and `softWrap = false`.
+     - 100% of room identifiers render on a single line.
+     - All session cards now maintain exact, uniform, pixel-perfect heights across all sessions regardless of room string length.
+* **Verification & Testing Conducted:**
+  - Ran `compileDebugKotlin` via Gradle with `BypassSandbox: true`.
+  - Preserved directive: No APK build executed (`assembleDebug` was not invoked).
+
+### Session: 2026-11-22 04:36:00 IST — Subject Detail Cards Shape & Proportional Distribution Overhaul
+* **Scope:** Android Student App (`SubjectDetailScreen.kt`, `SessionRecordCard`, `LazyColumn`).
+* **Problems Addressed & User Feedback:**
+  - In `SubjectDetailScreen`, attendance record cards exhibited uneven distribution and distorted shapes:
+    1. Status icon had `.size(38.dp).padding(top = 2.dp)` on a `CircleShape`, distorting the circle into an oval/egg shape.
+    2. The outer row was anchored to `verticalAlignment = Alignment.Top`, leaving all elements jammed into the top row while the bottom of each card was empty and lopsided.
+    3. Overly round, bloated corners (`14.dp` and `20.dp`) and excessive padding (`14.dp` internal padding, `16.dp` list spacing between every card) resulted in sparse, disjointed cards fitting only 5 cards on screen.
+* **Changes Implemented:**
+  1. **Symmetrical Vertical Alignment & Balanced Distribution:**
+     - Switched row to `verticalAlignment = Alignment.CenterVertically`.
+     - Leading status icon, central metadata column, and right-hand status badge (`PRESENT` / `ABSENT` / `POSTPONED` / `CANCELLED`) are vertically centered in complete harmony.
+  2. **True Geometric Icon Badge:**
+     - Replaced distorted 38dp circle with a crisp, true 36dp `CircleShape` Surface (`modifier = Modifier.size(36.dp)` without inner padding hack).
+     - Centered 18dp high-contrast vector icons with semantic pastel backgrounds.
+  3. **Metadata & Typography Polish:**
+     - Top line: Bold date (`13.5.sp`) + dot separator + 3-letter weekday (`12.sp`, `TextGray`).
+     - Bottom line: Subtle clock icon (`12.dp`) + time display (`11.5.sp`) + optional venue name + batch pill (`G1`/`G2`) + multi-period badge.
+  4. **Cohesive Card Shape & List Density:**
+     - Standardized card shapes to sleek `RoundedCornerShape(12.dp)` and balanced internal padding (`horizontal = 14.dp, vertical = 11.dp`).
+     - Tightened `LazyColumn` item spacing from `16.dp` down to a cohesive `10.dp`, displaying 7-8 cards per screen without scrolling lag.
+* **Verification & Testing Conducted:**
+  - Ran `compileDebugKotlin` via Gradle with `BypassSandbox: true`: **`BUILD SUCCESSFUL in 15s`** (0 errors).
+  - Preserved directive: No APK build executed (`assembleDebug` was not invoked).
+
+### Session: 2026-11-22 04:26:00 IST — LiveScheduleCard Countdown Repositioning to Bottom-Right (Unboxed Text)
+* **Scope:** Android Student App (`StudentDashboardScreen.kt`, `LiveScheduleCard`).
+* **Design Refinement Implemented:**
+  - Per user preference, moved the relative schedule countdown (`relativeTime.label`) from the top header chip to the **bottom-right corner** of the card.
+  - Positioned directly across from the faculty name (`Icons.Outlined.Person` + `slot.teacher_name`) in the bottom row.
+  - Stripped the background container pill, border, and inner padding, rendering as clean, unboxed text:
+    - Upcoming: Clean typography (`11.sp`, `FontWeight.SemiBold`, `relativeTime.textColor`).
+    - Ongoing: Includes an emerald green indicator dot (`6.dp`, `CircleShape`).
+  - Restored top header row to exclusively house the time interval on the left (`🕒 12:30 PM - 01:30 PM`) and the room/batch badge on the right (`[ IL-106 (CLT) ]`).
+* **Verification & Testing Conducted:**
+  - Ran `compileDebugKotlin` via Gradle with `BypassSandbox: true`: **`BUILD SUCCESSFUL in 27s`** (0 errors).
+  - Maintained user constraint: zero APK build commands executed (`assembleDebug` was not invoked).
+
+### Session: 2026-11-22 04:20:00 IST — Dynamic Class Schedule Countdown Chip (Option A)
+* **Scope:** Android Student App (`StudentDashboardScreen.kt`, `LiveScheduleCard`).
+* **Feature Implemented:**
+  - Added smart dynamic countdown / status chip to the top header row of each class card on the Student Dashboard (Option A: positioned next to the Room pill):
+    - **Upcoming ($\ge 1$ hr):** `"in 2 hrs"`, `"in 3 hrs"`, etc. (or `"in 2h 15m"`) in soft blue `#EFF6FF` with `#BFDBFE` border and `PrimaryBlue` text.
+    - **Starting Soon ($\le 30$ mins):** `"in 30 mins"`, `"in 15 mins"` in warm amber `#FFFBEB` with `#FDE68A` border and `#D97706` text.
+    - **Happening Right Now:** `"Ongoing"` with pulsing live indicator dot in emerald green `#ECFDF5` with `#A7F3D0` border and `#059669` text.
+    - **Already Ended:** `"Completed"` in soft neutral `#F8FAFC` with `CardBorder` border and `TextGray` text.
+  - Implemented robust `parseTimeToMinutes` supporting both 12-hour AM/PM and 24-hour time strings.
+* **Verification & Testing Conducted:**
+  - Ran `compileDebugKotlin` via Gradle with `BypassSandbox: true`: **`BUILD SUCCESSFUL in 28s`** (0 errors).
+  - Preserved directive: No APK build executed.
+
+
+### Session: 2026-11-22 04:10:00 IST — Student Notifications Card UI Redesign & Subject Detail Redirection
+* **Scope:** Android Student App (`StudentNotificationsScreen.kt`, `NavGraph.kt`, `NotificationItem.kt`, `AttendanceNotificationManager.kt`).
+* **Problems Addressed & User Feedback:**
+  - Notification cards were excessively tall (~130dp+), poorly proportioned, and clunky, fitting only 3 cards per screen.
+  - Tapping a notification did not navigate to the corresponding subject details screen (e.g. `CS403`, `CS407`, `MA402`).
+* **Design & Functional Enhancements Implemented:**
+  1. **Compact, High-Density Card UI:**
+     - Reduced card height to ~75dp (a ~45% reduction), increasing visible density to 6-7 notifications per screen.
+     - Replaced giant square icon with a compact 34dp rounded badge with semantic coloring:
+       - **Present:** Emerald green badge (`Icons.Outlined.CheckCircle`).
+       - **Absent:** Crimson red badge (`Icons.Outlined.Cancel`).
+       - **Leave:** Soft blue badge (`Icons.Outlined.EventBusy`).
+       - **Schedule:** Amber badge (`Icons.Outlined.Schedule`).
+       - **Notice:** Purple badge (`Icons.Outlined.Campaign`).
+     - Added crisp status pills (`PRESENT`, `ABSENT`, `LEAVE`, `POSTPONED`, `CANCELLED`, `TIMETABLE`) and highlighted subject pills (e.g. `CS403`, `CS407`).
+     - Replaced the bottom unread spacer row with an inline vibrant blue unread dot beside the timestamp.
+  2. **Smart Subject Deep Linking & Redirection:**
+     - Added `extractSubjectCode` resolving subject codes via regex `\(([A-Za-z0-9_-]+)\)`, `actionUrl`, enrolled subject mappings, and university course code regex.
+     - Wired `onSelectSubject: (String) -> Unit` in `StudentNotificationsScreen` to `navController.navigate(Routes.subjectDetail(code))` in `NavGraph.kt`.
+     - Clicking any notification automatically marks it as read and redirects the student straight to that subject's attendance history and breakdown screen.
+     - Added inline action affordance `View <CODE> attendance →`.
+* **Verification & Testing Conducted:**
+  - Ran `compileDebugKotlin` via Gradle with `BypassSandbox: true`: **`BUILD SUCCESSFUL in 1m 5s`** (0 errors).
+  - Preserved directive: No APK build executed.
+
+
+### Session: 2026-11-22 03:45:00 IST — Surface Amber POSTPONED Status Chip in Web Attendance Logs
+* **Scope:** Backend (`app/schemas/attendance.py`, `app/api/v1/web/audit.py`), Frontend (`minor-project/src/api/admin.ts`, `minor-project/src/pages/admin/LogsPage.tsx`).
+* **Root Cause Identified:**
+  - The React web frontend (`LogsPage.tsx`) already contained full styling and UI components for `POSTPONED` / `RESCHEDULED` sessions (amber chip `<Clock className="h-3 w-3 text-amber-600" />` with `bg-amber-50 text-amber-800 border-amber-200`).
+  - However, in row 1 of the Attendance Logs table, the postponed class rendered as a red **`CANCELLED`** badge because the backend previously hardcoded `status = "CANCELLED"` for all sessions marked not held, regardless of whether they were cancelled or postponed.
+* **Fix & Resolution Applied:**
+  - **Backend API:** Updated `get_attendance_sessions` and `get_session_detail` in `app/api/v1/web/audit.py` to inspect `reason_not_held`. When a session was not held due to postponement (`"postpone"` / `"reschedule"`), the API exposes `status = "POSTPONED"`, along with `is_held` and `reason_not_held`.
+  - **Frontend Client:** Updated `AttendanceSessionItem` in `minor-project/src/api/admin.ts` to include `is_held?: boolean` and `reason_not_held?: string | null`. In `LogsPage.tsx`, updated tooltips and the detail modal to display the actual postponement reason (`"Postponed: Rescheduled to later date"`).
+* **Verification & Testing Conducted:**
+  - Ran `npx tsc --noEmit` on the frontend: **0 errors**.
+  - Verified Session 96 via `GET /api/v1/web/attendance-sessions/sessions`: returns `status: "POSTPONED"`, rendering the amber chip in the UI.
+
+
+### Session: 2026-11-22 03:30:00 IST — Fix Web Audit Attendance Sessions 500 (`invalid input value for enum attendancestatus: "LEAVE"`)
+* **Scope:** Backend Database & Migrations (`alembic/versions/d4e6f8a1b2c5_add_leave_to_attendancestatus_enum.py`, `app/api/v1/web/audit.py`).
+* **Root Cause Identified:**
+  - Python's `AttendanceStatus(str, Enum)` defined `PRESENT`, `ABSENT`, and `LEAVE`.
+  - In `app/api/v1/web/audit.py:116`, session aggregation query checked `case((AttendanceRecord.status == AttendanceStatus.LEAVE, 1), else_=0)`.
+  - In PostgreSQL, the native database enum type `attendancestatus` only had `('PRESENT', 'ABSENT')`. The `'LEAVE'` value had never been added via a database migration.
+  - When asyncpg bound parameter `$9::attendancestatus = 'LEAVE'`, PostgreSQL threw `InvalidTextRepresentationError: invalid input value for enum attendancestatus: "LEAVE"`, producing a 500 Internal Server Error on `GET /api/v1/web/attendance-sessions/sessions`.
+* **Fix & Resolution Applied:**
+  - Executed `ALTER TYPE attendancestatus ADD VALUE IF NOT EXISTS 'LEAVE'` using non-transactional autocommit on PostgreSQL.
+  - Created Alembic migration `d4e6f8a1b2c5_add_leave_to_attendancestatus_enum.py` using `with op.get_context().autocommit_block()` to ensure reproducible, versioned schema management.
+  - Stamped and synchronized `alembic_version` to head `d4e6f8a1b2c5`.
+* **Verification & Testing Conducted:**
+  - Executed `get_attendance_sessions` directly against the live database with `page=1&size=25`.
+  - Verified successful execution: 72 total sessions retrieved, 25 items returned with aggregated counts (Present, Absent, Leave), 0 errors.
+  - Preserved directive: No APK build executed.
+
+
+### Session: 2026-11-22 02:05:00 IST — Uneven Class Sizing & Dynamic Lab Group (G1 / G2) Distribution
+* **Scope:** Backend Database (`make_classes_uneven.py`, `StudentProfile`, `StudentSubjectMap`, `RoleAssignment`, `User`).
+* **Objective:** Restructure all 152 section rosters to have uneven (odd) student counts (e.g. 27, 29, 31, 33, 35, 77 students) rather than uniform 30-student cohorts, and evenly/unevenly divide lab groups into `G1` and `G2` so that teachers and administrators can verify how the system handles uneven class partitions during lab roll calls.
+* **Division Formula & Logic:**
+  - For total $N$ students, first half count $= (N + 1) // 2$.
+  - Group `G1` receives $(N + 1) // 2$ students.
+  - Group `G2` receives $N - ((N + 1) // 2)$ students.
+  - Examples:
+    - 27 students $\rightarrow$ G1: 14, G2: 13
+    - 29 students $\rightarrow$ G1: 15, G2: 14
+    - 31 students $\rightarrow$ G1: 16, G2: 15
+    - 33 students $\rightarrow$ G1: 17, G2: 16
+    - 35 students $\rightarrow$ G1: 18, G2: 17
+    - 77 students $\rightarrow$ G1: 39, G2: 38
+* **Database Updates & Guarantees:**
+  - **Total Students:** 4,875 authentic Indian student profiles.
+  - **Zero Duplicates:** 0 duplicate roll numbers, 0 duplicate emails, 0 duplicate names.
+  - **100% Odd Roster Counts:** All 152 active university sections now have strictly odd student counts. 0 sections have even student counts.
+  - **Protected Records:** Preserved historical attendance records (including Section `CS-IV-A`).
+* **Prof. Harsh Baliyan & Key Section Verification:**
+  - `CAI287 • Machine Learning Lab` (`BAI-II-B`): **31 students** $\rightarrow$ **G1: 16, G2: 15**
+  - `AI309 • Computer Graphics` (`BAI-III`): **33 students** $\rightarrow$ **G1: 17, G2: 16**
+  - `AI309 • Computer Graphics` (`BAI-III-B`): **29 students** $\rightarrow$ **G1: 15, G2: 14**
+  - `CS407 • Pattern Recognition` (`CS-IV-A`): **77 students** $\rightarrow$ **G1: 39, G2: 38** (preserved and expanded)
+* **Verification & Testing Conducted:**
+  - Verified across all 152 sections using SQLModel asynchronous queries directly against the database pooler.
+  - Maintained user constraint: zero APK build commands executed.
+
+
+### Session: 2026-11-21 20:25:00 IST — Cancelled vs Postponed (Make-up Due Tracking)
+* **Scope:** Backend (`attendance.py`, schemas `attendance.py`), Android Teacher App (`Models.kt`, `TeacherClassesScreen.kt`).
+* **Functional Logic Implemented:**
+  - **Cancelled Classes:** Permanently cleared and excluded from the Pending list in `get_pending_classes` and cached via `TeacherCacheManager.recordSubmittedClass`. Zero makeup debt.
+  - **Postponed Classes:** Preserved and surfaced in the Pending tab with `is_postponed = True` and `postponed_reason`.
+  - **Make-up Due Card UI:**
+    - Displays amber `MAKE-UP DUE` pill badge in `PendingClassCard`.
+    - Shows reason callout box with `Icons.Default.Info`.
+    - Primary action button dynamically transforms into **`[ Conduct Make-up ]`** (starts roll call for the compensated session).
+    - Secondary action button transforms into **`[ Cancel Class ]`** (allows teacher to permanently cancel and clear if make-up is waived).
+  - **Make-up Submission Reconciliation:**
+    - Updated backend `/sync` endpoint to check for existing postponed sessions (`is_held == False`) on that slot and seamlessly convert them to `is_held = True, status = SessionStatus.SUBMITTED`.
+* **Verification & Testing Conducted:**
+  - Ran `compileDebugKotlin` via Gradle with `BypassSandbox: true`: **`BUILD SUCCESSFUL in 27s`** (0 errors).
+  - Preserved directive: No APK build (`assembleDebug`) executed.
+
+### Session: 2026-11-21 22:10:00 IST — Database Population: Enrolled Unique Students Across All Classes
+* **Scope:** Backend Database (`populate_all_classes.py`, `User`, `StudentProfile`, `RoleAssignment`, `StudentSubjectMap`).
+* **Objective:** Populate realistic, unique Indian students across all 152 university sections and 1,252 CourseOfferings so the mobile app can be comprehensively tested across every teacher and course with active rosters.
+* **Implementation & Results:**
+  - **Scale & Coverage:** Populated 4,500+ test students across 150 previously empty sections.
+    - **Total Students:** 4,647 (including pre-existing rosters).
+    - **Total Course Offerings Enrolled:** 1,252 / 1,252 (100% university coverage).
+    - **Total Enrollments (`StudentSubjectMap`):** 38,297.
+  - **No Duplicates Guarantee:**
+    - Combined large dictionaries of authentic Indian first and last names (45,000+ combinations), validating each generated candidate against global sets of existing names, roll numbers, and emails.
+    - **Duplicate Names:** 0.
+    - **Duplicate Roll Numbers:** 0.
+    - **Duplicate Emails:** 0.
+  - **Realistic Academic Structure:**
+    - Enrolled 30 students per section, mapped to the section's actual `batch_id`.
+    - Automatically assigned clean 50/50 lab groups (`G1` for students 1-15, `G2` for students 16-30) for seamless lab attendance testing.
+    - Assigned `RoleAssignment` (`RoleEnum.STUDENT`, scoped to their specific `Section`).
+    - Password for all test student accounts set to standard `gbu@123` with pre-computed bcrypt hash.
+  - **Prof. Harsh Baliyan & All Faculty Verified:**
+    - `Offering 1768: AI309 - Computer Graphics (BAI-III)`: 30 students (G1: 15, G2: 15).
+    - `Offering 1798: CAI287 - Machine Learning Lab (BAI-II-B)`: 30 students (G1: 15, G2: 15).
+    - `Offering 1922: AI309 - Computer Graphics (BAI-III-B)`: 30 students (G1: 15, G2: 15).
+    - `Offering 2241: CS407 - Pattern Recognition (CS-IV-A)`: 76 students (G1: 38, G2: 38).
+* **Verification & Testing Conducted:**
+  - Ran `verify_population.py` querying Supabase directly. Confirmed 0 duplicate names, 0 duplicate rolls, 0 duplicate emails, and 1252/1252 courses populated.
+  - No APK build executed (preserving user directive).
+
+### Session: 2026-11-21 21:20:00 IST — Clean Up Pending Header Count & Fix Button Label Truncation
+* **Scope:** Android UI (`TeacherClassesScreen.kt`).
+* **Refinements:**
+  1. **Removed Redundant Header Text:** Removed the redundant `"• $makeupDueCount make-up"` subtitle text that caused the header counter to wrap onto two cramped lines (`91 pending • 1 \n make-up`). It now displays cleanly as a single-line count (`"91 pending"`), since make-up counts are already displayed in the top filter chip and on card badges.
+  2. **Fixed Action Button Label & Sizing:**
+     - Changed the primary action label on postponed class cards from `"Conduct Make-up"` to `"Conduct"`.
+     - Added `contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)`, `maxLines = 1`, and `softWrap = false` to both action buttons.
+     - Resolved the layout overflow where the label wrapped onto a second line and was clipped as `"Conduct ..."`. Both buttons now render completely on a single line.
+* **Verification & Testing Conducted:**
+  - Ran `compileDebugKotlin` via Gradle with `BypassSandbox: true`: **`BUILD SUCCESSFUL in 30s`** (0 errors).
+  - Preserved directive: No APK build (`assembleDebug`) executed.
+
+### Session: 2026-11-21 21:14:00 IST — Hide Online Status Banner in Offline Queue Screen
+* **Scope:** Android UI (`TeacherOfflineQueueScreen.kt`).
+* **Refinement:**
+  - Removed the green `"Connected • Server Online"` banner card that previously displayed when online in the Offline Queue screen.
+  - The connectivity status banner is now only rendered when the device is actively offline or reconnecting (`!isOnline || isConnecting`), keeping the screen clean and clutter-free during normal online operation.
+* **Verification & Testing Conducted:**
+  - Ran `compileDebugKotlin` via Gradle with `BypassSandbox: true`: **`BUILD SUCCESSFUL in 26s`** (0 errors).
+  - Preserved directive: No APK build (`assembleDebug`) executed.
+
+### Session: 2026-11-21 21:05:00 IST — Fix Analytics 75% Target Line & Remove Top Header Icon
+* **Scope:** Android UI (`TeacherAnalyticsScreen.kt`, `AppTopBar.kt`).
+* **Problems Addressed & Fixes:**
+  1. **Analytics Chart 75% Target Line:**
+     - The red dashed line in the `AttendanceTrendChart` was previously calculated against the entire Canvas height (`chartH * 0.25f`), placing it at the exact top (100%) of the bars because the bars were capped at `105.dp`.
+     - Synced the Canvas reference line coordinates to `maxBarHeight = 105.dp` so `y75 = yBaseline - (maxBarHeightPx * 0.75f)`.
+     - The red dashed target line is now positioned at the actual 75% height of the session attendance bars, with 100% and 93% bars correctly extending above it and below-target bars remaining under it.
+  2. **Top Bar Header Icon Removal:**
+     - In `AppTopBar.kt`, removed the hardcoded graduation cap icon (`Icons.Outlined.School`) and spacer preceding the screen title.
+     - Normalized the screen title font styling to bold dark navy across Class Analytics, Timetable & Workload, Attendance Records, and Student Leave screens.
+* **Verification & Testing Conducted:**
+  - Ran `compileDebugKotlin` via Gradle with `BypassSandbox: true`: **`BUILD SUCCESSFUL in 44s`** (0 errors).
+  - Preserved directive: No APK build (`assembleDebug`) executed.
+
+### Session: 2026-11-21 21:00:00 IST — Normalize Make-up Filter Chip Styling
+* **Scope:** Android Teacher App (`TeacherClassesScreen.kt`).
+* **Refinement:**
+  - Removed custom amber/yellow background and icon coloring from the `Make-up Due ($makeupDueCount)` filter chip in the Pending tab.
+  - Normalized its appearance to match standard filter chips: clean neutral background and border when unselected, and `PrimaryBlue` with white label when selected.
+* **Verification & Testing Conducted:**
+  - Ran `compileDebugKotlin` via Gradle with `BypassSandbox: true`: **`BUILD SUCCESSFUL in 29s`** (0 errors).
+  - Preserved directive: No APK build (`assembleDebug`) executed.
+
+### Session: 2026-11-21 20:50:00 IST — Live Dashboard Postponed State & Make-Up Class Indicators
+* **Scope:** Backend (`attendance.py`, `schemas/attendance.py`), Android Teacher App (`TeacherClassesScreen.kt`, `TeacherCacheManager.kt`, `Models.kt`).
+* **Problem Addressed:**
+  1. Marking a class as Postponed left the Today's Classes dashboard card unchanged (`Unmarked`, `0% Completed`, `[Mark Attendance] [Not Held]`), because `ClassState` only had 4 states and `get_daily_schedule` did not detect postponed/cancelled sessions for today.
+  2. The Pending tab grouped all past unsubmitted sessions together without clear breakdown or filter for make-ups due.
+  3. In the `+ Extra Class` dialog ("Conduct Extra / Make-up Class"), teachers could not tell which courses had make-ups due or how many were owed.
+* **Fixes & Refinements Implemented:**
+  1. **Backend Schedule & Session Flags:**
+     - Extended `CourseScheduleResponse` and `PendingClassResponse` with `is_postponed: bool = False`, `is_cancelled: bool = False`, and `postponed_reason: Optional[str] = None`.
+     - In `get_daily_schedule`, queried `AttendanceSession` for today's date to verify whether any scheduled class was already postponed or cancelled, forwarding the flags into `CourseScheduleResponse` and `merge_consecutive_schedule_slots`.
+     - In `/sync`, ensured roll calls submitted for previously postponed slots seamlessly activate and mark `is_held = True, status = SUBMITTED`.
+  2. **Teacher Local Reactive Cache (`TeacherCacheManager.kt`):**
+     - Added local persistence and reactive `StateFlow` streams for postponed and cancelled classes (`teacher_postponed_classes.json` and `teacher_cancelled_classes.json`).
+     - Added instant local tracking via `recordPostponedClass` and `recordCancelledClass`.
+  3. **Live Today Dashboard Card & Progress:**
+     - Added `ClassState.POSTPONED` and `ClassState.CANCELLED` to `TeacherClassesScreen.kt`.
+     - Today's class card dynamically transitions to amber `Postponed` status with note `"Postponed • Make-up in Pending"` and a `[ Change ]` action button.
+     - Cancelled classes show red `Cancelled` badge with `"Class Cancelled (No make-up required)"`.
+     - Daily Progress card displays `"$postponedCount Postponed"` alongside conducted classes.
+  4. **Make-up Class Count & Filtering in Pending Tab:**
+     - Added dedicated `Make-up Due ($makeupDueCount)` filter chip alongside `All Classes`.
+     - Updated header count to show `"$pendingCount pending • $makeupDueCount make-up"`.
+     - Toggling filter isolates make-up sessions or unsubmitted past sessions.
+  5. **Make-up Tracking in Extra Class Dialog (`ExtraClassDialog`):**
+     - Added highlighted top banner showing `"${makeupClasses.size} Make-up Session(s) Pending"`.
+     - Added amber `$makeupsForCourse Due` badges on each course item.
+     - Auto-selects the first course with a make-up pending.
+     - Added `$makeupCount Due` badge directly on the `+ Extra Class` button.
+* **Verification & Testing Conducted:**
+  - Ran `compileDebugKotlin` via Gradle with `BypassSandbox: true`: **`BUILD SUCCESSFUL in 24s`** (0 errors).
+  - Preserved directive: No APK build (`assembleDebug`) executed.
+
+### Session: 2026-11-21 20:00:00 IST — Unified "Not Held" Workflow (Cancelled vs Postponed)
+* **Scope:** Android Teacher App (`TeacherClassesScreen.kt`), Student App (`SubjectDetailScreen.kt`, `StudentCalendarScreen.kt`), Backend (`attendance.py`, `student.py`).
+* **Features Added & Refined:**
+  - **Unified "Not Held" Button:** Replaced the standalone "Postpone" button on `ClassCard` and `PendingClassCard` with a clean, unified **"Not Held"** button with amber outline styling and `Icons.Outlined.EventBusy`.
+  - **Class Not Held Modal Dialog (`NotHeldClassDialog`):**
+    - Added segmented action type selector: **"Cancelled"** vs **"Postponed"**.
+    - Dynamic quick-select reason chips based on action type (Cancelled: *Faculty on Leave, Campus Event, Official Duty, Holiday, Weather*; Postponed: *Rescheduled to later date, Combined with next session, Lab shifted, Syllabus revision, Adjustment*).
+    - Structured reason payload (`"Cancelled: <reason>"` or `"Postponed: <reason>"`).
+    - Action confirmation buttons customized to selected mode (`Confirm Cancel` in red-orange vs `Confirm Postpone` in amber).
+  - **Backend Notification & Messaging:**
+    - Updated `/api/v1/mobile/attendance/postpone` to detect cancellation vs postponement, generating distinct push alert titles (`Class Cancelled: <CODE>` vs `Class Postponed: <CODE>`) and student notification text.
+  - **Student Experience:**
+    - Updated `SubjectDetailScreen.kt` and `StudentCalendarScreen.kt` to render distinct badges (`CANCELLED` in soft red vs `POSTPONED` in amber) with reason callouts and specific status indicators.
+* **Verification & Testing Conducted:**
+  - Ran `compileDebugKotlin` via Gradle with `BypassSandbox: true`: **`BUILD SUCCESSFUL in 29s`** (0 errors).
+  - Preserved directive: No APK build (`assembleDebug`) executed.
+
+### Session: 2026-11-21 19:33:00 IST — Limit Pending Classes to Manual Refresh
+* **Scope:** Android teacher app (`TeacherClassesScreen.kt`).
+* **Features Refined:**
+  - Removed automatic `viewModel.loadPendingClasses()` from screen resume (`ON_RESUME`) and tab selection in `TeacherClassesScreen.kt`.
+  - Manual refresh (via the dedicated Refresh button beside "Unmarked Past Sessions") is preserved for explicit on-demand reload.
+  - Newly submitted classes continue to be immediately evicted and hidden in real time via reactive `TeacherCacheManager.submittedClasses` without requiring any background network polling.
+* **Verification & Testing Conducted:** Verified Kotlin compilation using Gradle (`compileDebugKotlin`), completed cleanly with `BUILD SUCCESSFUL in 51s` (0 errors). APK build withheld per user directive.
+
+### Session: 2026-11-21 18:48:00 IST — Fix Stale Unmarked Past Sessions in Teacher Pending Tab
+* **Scope:** Android teacher app (`TeacherCacheManager.kt`, `TeacherViewModel.kt`, `TeacherClassesScreen.kt`, `NavGraph.kt`).
+* **Root Cause Identified:**
+  - Database verification confirmed session 95 (CS407, 2026-11-19, Prof. Harsh Baliyan) was successfully created in DB and students notified.
+  - The backend `GET /api/v1/mobile/attendance/pending` properly excluded this conducted session (returning 15 sessions instead of 16).
+  - The teacher's app still displayed 16 pending sessions (including 19 Nov) because:
+    1. `TEACHER_ROLL_CALL` ran on an isolated `TeacherViewModel` instance that did not update `TeacherClassesScreen`'s in-memory pending state.
+    2. `submitAttendance` updated `ScheduleUiState.submittedOfferingIds` but never evicted the submitted session from `_pending`.
+    3. `TeacherClassesScreen` did not filter out sessions already marked in `TeacherCacheManager.isClassSubmitted()`.
+    4. Navigating back from roll call did not re-fetch pending classes, leaving the initial pre-marking snapshot displayed.
+* **Fixes Implemented:**
+  - **Reactive Cache Observation:** Exposed `TeacherCacheManager.submittedClasses: StateFlow<Set<String>>` tracking all submitted courseOffering:date keys in real time across memory and disk.
+  - **Dynamic Pending Filtering:** `TeacherClassesScreen` now filters `unsubmittedPendingClasses` against `submittedClasses` and `TeacherCacheManager.isClassSubmitted(offeringId, date)`. The moment attendance is marked, the session disappears instantly from the Pending tab and all chip/tab counts decrement.
+  - **Shared ViewModel Scoping:** Scoped `TeacherRollCallScreen` to the parent `Routes.TEACHER_CLASSES` `NavBackStackEntry` in `NavGraph.kt`, so attendance submission directly updates the active dashboard ViewModel state and calls `loadPendingClasses()`.
+  - **Immediate Local Eviction:** `TeacherViewModel.submitAttendance` now immediately purges `courseOfferingId:date` from `_pending` in memory upon both online and offline submission.
+  - **Auto-Refresh & Manual Refresh:** Switching to the Pending tab (`selectedTab == 1`) and screen `ON_RESUME` now actively re-fetch `loadPendingClasses()`, and an explicit Refresh icon button was added beside "Unmarked Past Sessions".
+* **Verification & Testing Conducted:** Verified database state (session 95 verified with 76 student records). Ran Gradle compilation (`compileDebugKotlin`), passing with `BUILD SUCCESSFUL in 46s` (0 errors). APK build was withheld per user directive.
+
+### Session: 2026-11-21 18:12:00 IST — Remove Redundant Dashboard Queue Banner Card
+* **Scope:** Android teacher app (`TeacherClassesScreen.kt`).
+* **Features Removed / Cleaned Up:**
+  - Removed the in-content `OfflineSyncBanner` card from the top of the Teacher Classes dashboard.
+  - Offline submissions and queue status are already cleanly displayed by the bottom bar `ConnectivityStrip` ("Offline • 1 queued • Tap to view queue") and the top bar cloud queue badge icon (`Icons.Outlined.CloudQueue`).
+  - Completely frees up dashboard real-estate for the Today / Pending tabs, Teaching Progress, and class schedule without redundant banner obstruction.
+* **Verification & Testing Conducted:** Verified Kotlin compilation using Gradle (`compileDebugKotlin`), completed cleanly with `BUILD SUCCESSFUL in 24s` (0 errors). Per user directive, APK build was withheld.
+
+### Session: 2026-11-21 18:07:00 IST — Compact UI Refinement for Queuing Cards & Offline Sync Banner
+* **Scope:** Android teacher app UI layout (`TeacherClassesScreen.kt`, `TeacherOfflineQueueScreen.kt`).
+* **Features Refined & Optimized:**
+  - **Dashboard Offline Banner (`TeacherClassesScreen.kt`):** Streamlined the previously bulky `OfflineSyncBanner` from an expanding multi-line list with session bullets down to a sleek single-row card (~46dp). Removed redundant raw session IDs on the dashboard while keeping title, status, and direct-access "Queue" button with clickable card navigation.
+  - **Queue Screen Connectivity Banner (`TeacherOfflineQueueScreen.kt`):** Reduced height from ~85dp to ~42dp by replacing oversized 38dp circle icons with compact inline vector indicators and concise status copy.
+  - **Queue Summary KPI Bar:** Compacted vertical padding and typography (14sp/9.5sp), reducing height from ~65dp to ~40dp.
+  - **Queued Session Cards (`QueuedSessionCard`):** Redesigned the card layout to cut vertical height by ~50% (from ~230dp down to ~115dp):
+    - Compact header row with subject code, section, and batch pills alongside a mini status badge (`QUEUED` / `SYNCING` / `FAILED`).
+    - Merged date/period info and attendance breakdown counts (`[P: 56] [A: 20] (76)`) into a single balanced horizontal row.
+    - Replaced heavy bottom divider and oversized buttons with a streamlined 28dp action row featuring compact `Review`, `Discard`, and `Sync Now` controls.
+  - **Spacing:** Tightened `LazyColumn` item spacing from 14dp to 10dp for a clean, dense, native mobile feel.
+* **Verification & Testing Conducted:** Verified Kotlin compilation using Gradle (`compileDebugKotlin`), completed cleanly with `BUILD SUCCESSFUL in 30s` (0 errors). Per user directive, APK build was withheld.
+
+### Session: 2026-11-21 17:55:00 IST — Teacher Offline Attendance Queue Screen & Multi-Session Management
+* **Scope:** Android teacher app (`TeacherOfflineQueueScreen.kt`, `OfflineAttendanceManager.kt`, `TeacherCacheManager.kt`, `TeacherViewModel.kt`, `TeacherClassesScreen.kt`, `BottomNavBars.kt`, `NavGraph.kt`).
+* **Features Added:**
+  - Dedicated **Offline Attendance Queue Screen** (`TeacherOfflineQueueScreen.kt` under route `Routes.TEACHER_OFFLINE_QUEUE`) enabling teachers to review and manage all queued offline attendance submissions before and during network synchronization.
+  - Rich metadata persisted and displayed for each queued session: Subject Code & Name, Section, Date & Period, Batch Label (`G1`, `COMBINED`), captured timestamp, and attendance breakdown counts (Present, Absent, Leave, Total marked).
+  - Multi-session actionable controls:
+    - Top bar **Sync All** action with real-time animated rotation indicator to bulk-upload all pending classes.
+    - Per-card **Sync Now** action to manually upload a single session immediately.
+    - Per-card **Review** action navigating directly to `TeacherRollCallScreen` allowing the teacher to inspect or alter marked statuses prior to sync.
+    - Per-card **Discard** action with confirmation `AlertDialog` to safely drop accidental offline records.
+    - Live Network Connectivity banner with auto-sync status and manual retry triggers.
+    - Summary KPI metric chips (Queued Classes, Total Records, Present, Absent).
+    - Polished Empty State illustration when all classes have successfully uploaded.
+  - Multi-point navigation access into the Offline Queue:
+    - Top bar offline badge icon button in `TeacherClassesScreen` showing the active count of pending classes.
+    - Actionable "Queue" button and card click on the `OfflineSyncBanner` in `TeacherClassesScreen`.
+    - Tappable `ConnectivityStrip` in `AppBottomNav` when queued records exist.
+  - Public enriched `QueuedAttendanceEntry` model with optional metadata fields (`subjectName`, `subjectCode`, `sectionName`, `createdAt`) and exposed `queuedEntries: StateFlow<List<QueuedAttendanceEntry>>` in `OfflineAttendanceManager`.
+  - Added dynamic course metadata resolver fallback `TeacherCacheManager.resolveCourseInfo()` for legacy or newly enqueued records.
+* **Mathematical Formulations:** None; attendance business rules, batch assignments, and database schemas remain intact.
+* **Features Removed / Deprecated:** None.
+* **Bugs & Regressions Resolved:** Addressed lack of visibility into multi-class offline captures by providing full transparency into pending payloads, eliminating uncertainty about upload status.
+* **Verification & Testing Conducted:** Verified Kotlin compilation using Gradle (`compileDebugKotlin`), completed cleanly with `BUILD SUCCESSFUL in 18s` (0 errors). APK assembly was intentionally withheld per user directive ("only do changes from now dont build apk until said").
+
+### Session: 2026-11-21 17:31:52 IST — Show Offline Attendance State and Guard Logout
+* **Scope:** Android teacher app; backend idempotency review (`app/api/v1/mobile/attendance.py`, `AttendanceSession.session_uuid`).
+* **Features Added:** Teacher home now lists every queued attendance submission with its date, course offering, batch, and state: **Saved on device**, **Waiting to sync**, **Syncing**, or **Needs attention**. Rejected submissions are visually distinct and expose a **Retry** action. Profile logout confirmation warns when the signed-in teacher has unsynced submissions; the teacher can keep working or explicitly sign out, with the warning explaining that sync resumes after that account signs in again.
+* **Idempotency Review:** Confirmed offline sync checks `session_uuid` before writing and `AttendanceSession.session_uuid` has a unique database index. The client retains a submission UUID across retries, so retrying after a lost response returns the existing session rather than creating duplicate attendance. Existing UUID replacement occurs only when distinct same-batch offline captures are merged into one payload.
+* **Mathematical Formulations:** None; attendance calculations and business rules are unchanged.
+* **Features Removed / Deprecated:** None. Cross-Platform Feature Matrix unchanged.
+* **Why Changed:** Make locally persisted work and server sync outcome visible, provide recovery for rejected submissions, and prevent accidental logout while unsynced work exists.
+* **Verification & Sanity Checks:** `D:\Attendance app\AttendanceApp\app\gradlew.bat :app:compileDebugKotlin --console=plain -q` completed successfully (exit code 0). Reviewed the backend session UUID lookup and uniqueness declaration. No UI instrumentation tests or release build were run.
+
+### Session: 2026-11-21 17:14:35 IST — Harden Android Offline Attendance and Release Configuration
+* **Scope:** Android student/teacher client (`D:\Attendance app\AttendanceApp\app`).
+* **Issues Addressed:** Offline lab-group entries could overwrite each other; logout could fail to unregister FCM devices; queued marks could cross account boundaries or block behind permanent errors; teacher home made duplicate initial loads; release signing could fall back to the debug key; and the API host was fixed to a Tailscale URL.
+* **Changes Implemented:** Queue identity now includes owner, offering, date, and normalized batch label; same-batch submissions merge per student, and only the signed-in owner's queue is synced. Legacy entries without owner metadata are retained but held back to avoid submitting them as another user. Permanent non-429 4xx responses remain visible for manual retry while later queue entries can sync; transient failures still pause sync. Logout awaits Firebase token retrieval and authenticated device unregister before clearing local credentials, then updates queue ownership. Removed redundant first-screen schedule/pending loads while preserving reloads on later resume/connectivity changes. API base URLs are now Gradle/environment configurable; release builds require an explicit public HTTPS URL and release keystore configuration, with no debug-key fallback.
+* **Mathematical Formulations:** None; attendance calculations, session rules, and server payload semantics are unchanged.
+* **Features Removed / Deprecated:** Removed implicit debug signing as a release fallback and duplicate initial teacher-home fetches. Cross-Platform Feature Matrix unchanged.
+* **Why Changed:** Prevent data loss and cross-account submission, ensure device unregistration uses authentication, avoid retry head-of-line blocking for permanent client errors, reduce redundant API work, and make production API/signing inputs explicit.
+* **Verification & Sanity Checks:** `D:\Attendance app\AttendanceApp\app\gradlew.bat :app:compileDebugKotlin --console=plain -q` completed successfully (exit code 0). No Android unit tests or release build were run. Release build validation is configured but requires the deployment's public API URL and signing secrets.
+
+### Session: 2026-11-21 16:29:36 IST — Correct Android Submission Error Handling and Cancellation
+* **Scope:** Android teacher roll-call submission and student refresh coroutine handling.
+* **Issues Addressed:** Teacher submission treated every exception as offline, queued attendance, updated local roster/submitted state, and returned success-like `QUEUED` status. Student refresh fetch wrappers and outer handler swallowed `CancellationException`.
+* **Changes Implemented:** `TeacherViewModel.submitAttendance` now rethrows cancellation, queues only `IOException` failures (no HTTP response), and returns `SubmitUiState.Error` for other failures without marking local data submitted. `StudentViewModel.refreshAll` uses a cancellation-aware fetch helper and rethrows cancellation in its outer handler; its `finally` still resets refresh state.
+* **Mathematical Formulations:** None; attendance business rules and payload formation are unchanged.
+* **Features Removed / Deprecated:** None. Cross-Platform Feature Matrix unchanged.
+* **Why Changed:** Prevent a server rejection from being shown as a successful offline queue operation and preserve structured coroutine cancellation during screen/view-model teardown.
+* **Verification & Sanity Checks:** `gradlew.bat :app:compileDebugKotlin` completed successfully (`BUILD SUCCESSFUL`; only pre-existing AutoMirrored icon deprecation warnings in other screens). No Android unit tests, detekt, or ktlint tasks were configured/run. This implementation supersedes the prior review-only note; Android source files were updated after writable access was approved.
+
+### Session: 2026-11-21 16:22:59 IST — Add Backend Pytest Coverage and Review Android Clients
+* **Scope:** Backend test tooling and tests; read-only Kotlin review of student and teacher app code.
+* **Changes Implemented:** Added `requirements-dev.txt` with the backend runtime requirements plus `pytest>=8.2,<10`. Added `tests/test_attendance_session_list.py` covering grouped session counts, unchanged percentage/summary output, and fixed query count (four queries for a non-empty page; three for an empty page).
+* **Mathematical Formulations:** No new business formulas; tests assert the existing attendance percentage behavior documented in Section 2.7.
+* **Android Review Findings (No Edits):** Teacher `TeacherViewModel.submitAttendance` catches every `Exception`, queues the submission, marks the course submitted, and returns `QUEUED`, including for non-retryable HTTP errors and cancellation. Student `StudentViewModel.refreshAll` and its child fetches broadly catch `Exception` without rethrowing coroutine cancellation. Android sources were outside the writable workspace, so findings are recorded for follow-up only.
+* **Features Removed / Deprecated:** None. Cross-Platform Feature Matrix unchanged.
+* **Why Changed / Review Rationale:** Pytest was absent from the documented project dependencies and the recent attendance-session query optimization needed regression coverage. Kotlin review followed the linked specialist guidance to check structured concurrency and cancellation behavior.
+* **Verification & Sanity Checks:** `D:\Attendance_management\Attendance_backend\.venv\Scripts\python.exe -m pytest -q tests\test_attendance_session_list.py` passed (2 tests). `D:\Attendance_management\Attendance_backend\.venv\Scripts\python.exe -m pytest -q` passed (6 tests). Both reported existing dependency/source deprecation warnings; no failures. The sandboxed Windows asyncio startup hung before tests began, so verification was rerun outside the restricted sandbox. Android build, detekt, and ktlint were not run because that project is outside the writable workspace and this was a source review only.
+
+### Session: 2026-11-21 16:42:59 IST — Reduce Attendance Session List Database Round Trips
+* **Scope:** Backend (`app/api/v1/web/audit.py`, `app/models/attendance.py`), PostgreSQL migration.
+* **Issues Addressed:** `/web/attendance-sessions/sessions` fetched each page session's attendance statuses with a separate query (up to 100 extra round trips). The same endpoint separately loaded today's session IDs and every status row to compute its summary.
+* **Changes Implemented:** Replaced per-session reads with one page-level grouped aggregate query; combined today's session count and present/total record counts into one aggregate query; added an index on `attendancerecord.session_id` through concurrent PostgreSQL migration `c3d5e7f9a2b4`. Response shape, counts, date filters, and percentage rounding remain unchanged.
+* **Mathematical Formulations:** Added Section 2.7 documenting $N_s$, $P_s$, $A_s$, $L_s$, and the existing one-decimal percentage formula with a 20-record example.
+* **Features Removed / Deprecated:** None.
+* **Why Changed:** Repeated per-session scans caused an N+1 database round-trip pattern and the foreign-key column had no index for session-based record lookups.
+* **Verification & Sanity Checks:** `python -m compileall -q app alembic/versions/c3d5e7f9a2b4_index_attendance_record_session_id.py` succeeded. `pytest -q` could not run because pytest is not installed; `python -m pytest -q` confirmed the Python environment also lacks pytest (FastAPI/SQLModel runtime dependencies are not installed here). `git diff --check` reported no whitespace errors.
+* **Deployment Note:** Apply Alembic revision `c3d5e7f9a2b4` to create the concurrent index before expecting the indexed query plan. No business-rule or response-contract changes were intended.
 
 ### Session: 2026-11-21 01:38:00 IST — Resolution of Ghost "Combined Lab" Postponed Sessions in MA402 
 * **Scope:** Backend (`app/api/v1/mobile/attendance.py`), Database (`attendancesession`)

@@ -355,6 +355,9 @@ async def get_student_calendar(
             off_info = offering_info_map.get(off_id)
             if off_info:
                 subj, t_name = off_info
+                is_cancelled = "cancel" in reason.lower()
+                status_str = "CANCELLED" if is_cancelled else "POSTPONED"
+                start_label = "Cancelled" if is_cancelled else "Postponed"
                 day_classes.append(
                     CalendarClassItem(
                         course_offering_id=off_id,
@@ -362,9 +365,9 @@ async def get_student_calendar(
                         subject_name=subj.name,
                         teacher_name=t_name,
                         room=reason,
-                        start_time="Postponed",
+                        start_time=start_label,
                         end_time="",
-                        status="POSTPONED",
+                        status=status_str,
                         batch_label=None,
                     )
                 )
@@ -467,7 +470,7 @@ async def get_student_subject_history(
         rec = rec_by_session.get(s.id)
 
         if not s.is_held:
-            st = "POSTPONED"
+            st = "CANCELLED" if "cancel" in (s.reason_not_held or "").lower() else "POSTPONED"
         elif rec is not None:
             st = rec.status.value if hasattr(rec.status, "value") else str(rec.status)
         else:

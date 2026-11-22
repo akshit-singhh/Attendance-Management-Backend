@@ -43,7 +43,7 @@ class AttendanceRecord(SQLModel, table=True):
     """Individual student Present/Absent record linked to a Session"""
     id: Optional[int] = Field(default=None, primary_key=True)
     record_uuid: str = Field(unique=True, index=True)
-    session_id: int = Field(foreign_key="attendancesession.id")
+    session_id: int = Field(foreign_key="attendancesession.id", index=True)
     student_id: int = Field(foreign_key="user.id")
     
     # FIX: Added missing fields required by the endpoints

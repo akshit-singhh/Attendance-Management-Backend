@@ -67,3 +67,5 @@ fix_roles.py
 # Firebase Credentials
 serviceAccountKey.json
 *.json.json
+make_classes_uneven.py
+populate_all_classes.py

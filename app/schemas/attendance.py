@@ -50,6 +50,9 @@ class CourseScheduleResponse(BaseModel):
     duration_periods: int = 1
     batch_label: Optional[str] = None
     day_of_week: Optional[str] = None
+    is_postponed: bool = False
+    is_cancelled: bool = False
+    postponed_reason: Optional[str] = None
 
 
 class SessionHistoryResponse(BaseModel):
@@ -81,6 +84,9 @@ class PendingClassResponse(BaseModel):
     duration_periods: int = 1
     batch_label: Optional[str] = None
     day_of_week: Optional[str] = None
+    is_postponed: bool = False
+    is_cancelled: bool = False
+    postponed_reason: Optional[str] = None
 
 
 class PostponeClassRequest(BaseModel):
@@ -114,6 +120,8 @@ class AttendanceSessionItemResponse(BaseModel):
     attendance_percentage: float
     submitted_at: Optional[datetime] = None
     created_at: datetime
+    is_held: Optional[bool] = True
+    reason_not_held: Optional[str] = None
 
 
 class PaginatedAttendanceSessionsResponse(BaseModel):
