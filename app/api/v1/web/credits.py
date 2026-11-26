@@ -8,7 +8,8 @@ from sqlmodel import select, func
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_session
-from app.api.deps import require_coordinator
+from app.api.deps import get_current_user, require_admin, require_coordinator
+from app.core.academic_scope import offering_scope_predicate
 from app.models.user import User, RoleEnum, RoleAssignment, StudentProfile
 from app.models.academic import (
     Subject,
@@ -39,7 +40,7 @@ router = APIRouter()
 
 @router.post("/sync-from-timetable", response_model=SyncCreditsResult, tags=["Admin - Credit & Workload"])
 async def sync_credits_and_workload(
-    admin_id: int = Depends(require_coordinator),
+    admin_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_session)
 ):
     """
@@ -159,6 +160,7 @@ async def sync_credits_and_workload(
 async def get_faculty_workload_report(
     search: Optional[str] = Query(default=None),
     admin_id: int = Depends(require_coordinator),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     """
@@ -174,6 +176,9 @@ async def get_faculty_workload_report(
         .join(User, CourseOffering.teacher_id == User.id)
         .where(User.is_active == True)
     )
+    scope = offering_scope_predicate(current_user)
+    if scope is not None:
+        stmt = stmt.where(scope)
 
     if search and search.strip():
         q = f"%{search.strip().lower()}%"
@@ -270,6 +275,7 @@ async def get_student_credit_audit(
     section_id: Optional[int] = Query(default=None),
     search: Optional[str] = Query(default=None),
     admin_id: int = Depends(require_coordinator),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     """
@@ -286,6 +292,9 @@ async def get_student_credit_audit(
         .outerjoin(StudentProfile, User.id == StudentProfile.user_id)
         .where(User.is_active == True)
     )
+    scope = offering_scope_predicate(current_user)
+    if scope is not None:
+        stmt = stmt.where(scope)
 
     if section_id:
         stmt = stmt.where(CourseOffering.section_id == section_id)
@@ -410,7 +419,7 @@ async def list_subjects_with_credits(
 async def update_subject_credits(
     subject_id: int,
     payload: SubjectUpdate,
-    admin_id: int = Depends(require_coordinator),
+    admin_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_session)
 ):
     """Allows an administrator to manually calibrate credits or course type for a subject."""

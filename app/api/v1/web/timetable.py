@@ -13,7 +13,8 @@ from sqlmodel import select
 
 from app.core.config import settings
 from app.core.database import get_session
-from app.api.deps import require_coordinator
+from app.api.deps import require_coordinator, get_current_user
+from app.core.academic_scope import section_scope_predicate
 from app.models.academic import CourseOffering, Subject, Section, TimetableEntry, StudentSubjectMap, AcademicTerm, TimetableSyncLog
 from app.models.user import User, StudentProfile
 from app.core.security import get_password_hash
@@ -539,6 +540,7 @@ async def list_local_timetable(
     term_id: int,
     section_id: int,
     coordinator_id: int = Depends(require_coordinator),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
     """Read-only: checks timetable entries recorded in our local database."""
@@ -549,6 +551,9 @@ async def list_local_timetable(
         .join(Section, CourseOffering.section_id == Section.id)
         .where(CourseOffering.term_id == term_id, CourseOffering.section_id == section_id)
     )
+    scope = section_scope_predicate(current_user, CourseOffering.section_id)
+    if scope is not None:
+        statement = statement.where(scope)
     results = await db.exec(statement)
     return [
         TimetableSlotResponse(
@@ -579,6 +584,7 @@ async def preview_timetable_sync(
     school: Optional[str] = Query(default=None),
     dept: Optional[str] = Query(default=None),
     admin_id: int = Depends(require_coordinator),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
     """
@@ -615,6 +621,9 @@ async def preview_timetable_sync(
 
     if not section:
         raise HTTPException(status_code=404, detail=f"Local Section '{sec_name_clean}' not found in database.")
+    scope = section_scope_predicate(current_user, Section.id)
+    if scope is not None and (await db.exec(select(Section.id).where(Section.id == section.id, scope))).first() is None:
+        raise HTTPException(status_code=404, detail="Section not found in your academic scope.")
 
     # Self-Healing: If section has a new or missing samay_section_id from live portal, update it!
     if samay_section_id and samay_section_id.strip() and section.samay_section_id != samay_section_id.strip():
@@ -768,6 +777,7 @@ async def preview_timetable_sync(
 async def apply_timetable_sync(
     payload: SyncApplyRequest,
     admin_id: int = Depends(require_coordinator),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
     """
@@ -804,6 +814,9 @@ async def apply_timetable_sync(
 
     if not section:
         raise HTTPException(status_code=404, detail=f"Section '{sec_name_clean}' not found.")
+    scope = section_scope_predicate(current_user, Section.id)
+    if scope is not None and (await db.exec(select(Section.id).where(Section.id == section.id, scope))).first() is None:
+        raise HTTPException(status_code=404, detail="Section not found in your academic scope.")
 
     # Self-Healing: If section has a new or missing samay_section_id from live portal, update it!
     if payload.samay_section_id and payload.samay_section_id.strip() and section.samay_section_id != payload.samay_section_id.strip():
@@ -1032,6 +1045,7 @@ async def apply_timetable_sync(
 async def get_sync_history(
     limit: int = Query(default=20, le=100),
     admin_id: int = Depends(require_coordinator),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
     """Returns previous timetable sync logs with rollback status."""
@@ -1041,6 +1055,9 @@ async def get_sync_history(
         .order_by(TimetableSyncLog.created_at.desc())
         .limit(limit)
     )
+    scope = section_scope_predicate(current_user, TimetableSyncLog.section_id)
+    if scope is not None:
+        stmt = stmt.where(scope)
     results = (await db.exec(stmt)).all()
 
     history = []
@@ -1065,6 +1082,7 @@ async def get_sync_history(
 async def rollback_timetable_sync(
     sync_id: int,
     admin_id: int = Depends(require_coordinator),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ):
     """
@@ -1077,6 +1095,9 @@ async def rollback_timetable_sync(
     log = await db.get(TimetableSyncLog, sync_id)
     if not log:
         raise HTTPException(status_code=404, detail="Sync log record not found.")
+    scope = section_scope_predicate(current_user, TimetableSyncLog.section_id)
+    if scope is not None and (await db.exec(select(TimetableSyncLog.id).where(TimetableSyncLog.id == sync_id, scope))).first() is None:
+        raise HTTPException(status_code=404, detail="Sync log record not found in your academic scope.")
 
     if log.is_rolled_back:
         raise HTTPException(status_code=400, detail=f"This sync was already rolled back on {log.rolled_back_at}.")

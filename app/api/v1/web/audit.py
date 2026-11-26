@@ -6,7 +6,8 @@ from typing import List, Optional, Dict, Any
 from datetime import datetime, date
 
 from app.core.database import get_session
-from app.api.deps import require_admin, require_coordinator
+from app.api.deps import get_current_user, require_admin, require_coordinator
+from app.core.academic_scope import offering_scope_predicate
 from app.models.user import User, StudentProfile
 from app.models.attendance import (
     AttendanceAuditLog,
@@ -42,6 +43,7 @@ async def get_attendance_sessions(
     course_offering_id: Optional[int] = Query(default=None),
     search: Optional[str] = Query(default=None),
     admin_id: int = Depends(require_coordinator),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     """Fetch paginated live attendance sessions marked by teachers."""
@@ -67,6 +69,11 @@ async def get_attendance_sessions(
         .join(Subject, CourseOffering.subject_id == Subject.id)
         .join(Section, CourseOffering.section_id == Section.id)
     )
+
+    scope = offering_scope_predicate(current_user)
+    if scope is not None:
+        base_stmt = base_stmt.where(scope)
+        count_stmt = count_stmt.where(scope)
 
     if target_date and isinstance(target_date, str):
         try:
@@ -160,19 +167,26 @@ async def get_attendance_sessions(
 
     # Summary metrics for today
     today_date = date.today()
-    today_session_count = (
-        select(func.count(AttendanceSession.id))
-        .where(AttendanceSession.date == today_date)
-        .scalar_subquery()
+    today_session_count_stmt = select(func.count(AttendanceSession.id)).where(
+        AttendanceSession.date == today_date
     )
+    today_record_offering_scope = offering_scope_predicate(
+        current_user, AttendanceSession.course_offering_id
+    )
+    if today_record_offering_scope is not None:
+        today_session_count_stmt = today_session_count_stmt.where(today_record_offering_scope)
+    today_session_count = today_session_count_stmt.scalar_subquery()
     today_summary_stmt = (
         select(
             today_session_count,
             func.count(AttendanceRecord.id),
             func.coalesce(func.sum(case((AttendanceRecord.status == AttendanceStatus.PRESENT, 1), else_=0)), 0),
         )
-        .where(AttendanceRecord.date == today_date)
+        .join(AttendanceSession, AttendanceRecord.session_id == AttendanceSession.id)
+        .where(AttendanceSession.date == today_date)
     )
+    if today_record_offering_scope is not None:
+        today_summary_stmt = today_summary_stmt.where(today_record_offering_scope)
     sessions_today, today_tot, today_pres = (await db.exec(today_summary_stmt)).one()
     today_pct = round((today_pres / today_tot * 100.0), 1) if today_tot > 0 else 0.0
 
@@ -194,6 +208,7 @@ async def get_attendance_sessions(
 async def get_session_detail(
     session_id: int,
     admin_id: int = Depends(require_coordinator),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     """Fetch details and student-by-student roster of a specific attendance session."""
@@ -206,6 +221,9 @@ async def get_session_detail(
         .outerjoin(AcademicTerm, CourseOffering.term_id == AcademicTerm.id)
         .where(AttendanceSession.id == session_id)
     )
+    scope = offering_scope_predicate(current_user)
+    if scope is not None:
+        stmt = stmt.where(scope)
     res = (await db.exec(stmt)).first()
     if not res:
         raise HTTPException(status_code=404, detail="Attendance session not found")
@@ -294,11 +312,23 @@ async def get_audit_logs(
     user_id: Optional[int] = Query(default=None, description="Filter logs by the user who made the change"),
     record_id: Optional[int] = Query(default=None, description="Filter logs by a specific attendance record"),
     admin_id: int = Depends(require_coordinator),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     """Fetch paginated audit logs of attendance modifications."""
-    count_stmt = select(func.count(AttendanceAuditLog.id))
-    stmt = select(AttendanceAuditLog, User).join(User, AttendanceAuditLog.changed_by_id == User.id)
+    count_stmt = (
+        select(func.count(AttendanceAuditLog.id))
+        .join(AttendanceRecord, AttendanceRecord.id == AttendanceAuditLog.attendance_record_id)
+    )
+    stmt = (
+        select(AttendanceAuditLog, User)
+        .join(User, AttendanceAuditLog.changed_by_id == User.id)
+        .join(AttendanceRecord, AttendanceRecord.id == AttendanceAuditLog.attendance_record_id)
+    )
+    scope = offering_scope_predicate(current_user, AttendanceRecord.course_offering_id)
+    if scope is not None:
+        count_stmt = count_stmt.where(scope)
+        stmt = stmt.where(scope)
 
     if user_id:
         count_stmt = count_stmt.where(AttendanceAuditLog.changed_by_id == user_id)

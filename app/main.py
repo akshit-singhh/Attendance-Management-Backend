@@ -19,6 +19,7 @@ from app.api.v1.web import timetable as web_timetable
 from app.api.v1.web import dashboard
 from app.api.v1.web import audit as web_audit
 from app.api.v1.web import credits as web_credits
+from app.api.v1.web import academic_reports as web_academic_reports
 
 from app.create_admin import init_admin
 
@@ -170,6 +171,12 @@ app.include_router(
     web_credits.router,
     prefix=f"{settings.API_V1_STR}/web/credits",
     tags=["Credits & Workload"]
+)
+
+app.include_router(
+    web_academic_reports.router,
+    prefix=f"{settings.API_V1_STR}/web/academic",
+    tags=["HOD and Coordinator Academic API"]
 )
 
 @app.get("/")

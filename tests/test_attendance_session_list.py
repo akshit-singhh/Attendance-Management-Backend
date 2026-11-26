@@ -7,7 +7,22 @@ import pytest
 from app.api.v1.web.audit import get_attendance_sessions
 from app.models.academic import Section, Subject
 from app.models.attendance import AttendanceStatus, AttendanceSession, SessionMode, SessionStatus
-from app.models.user import User
+from app.models.user import RoleAssignment, RoleEnum, ScopeTypeEnum, User
+
+
+def admin_user():
+    return User(
+        id=1,
+        email="admin@example.edu",
+        hashed_password="unused",
+        full_name="Admin",
+        role_assignments=[RoleAssignment(
+            user_id=1,
+            role=RoleEnum.ADMIN,
+            scope_type=ScopeTypeEnum.UNIVERSITY,
+            scope_id=None,
+        )],
+    )
 
 
 class QueryResult:
@@ -66,6 +81,7 @@ async def test_session_page_aggregates_counts_without_per_session_queries():
         course_offering_id=None,
         search=None,
         admin_id=1,
+        current_user=admin_user(),
         db=db,
     )
 
@@ -103,6 +119,7 @@ async def test_empty_session_page_skips_page_aggregate_and_keeps_zero_summary():
         course_offering_id=None,
         search=None,
         admin_id=1,
+        current_user=admin_user(),
         db=db,
     )
 

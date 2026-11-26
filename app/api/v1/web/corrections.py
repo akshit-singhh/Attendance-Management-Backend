@@ -5,8 +5,9 @@ from sqlalchemy.orm import aliased
 from datetime import datetime, timedelta
 from typing import List, Optional
 
+from app.core.academic_scope import offering_scope_predicate
 from app.core.database import get_session
-from app.api.deps import require_hod, get_current_user
+from app.api.deps import get_current_user, require_coordinator
 from app.models.user import User, RoleEnum, StudentProfile
 from app.models.academic import CourseOffering, Subject
 from app.models.attendance import (
@@ -25,9 +26,24 @@ from app.schemas.corrections import (
 router = APIRouter()
 
 
+async def ensure_attendance_record_in_scope(record: AttendanceRecord, user: User, db: AsyncSession) -> None:
+    scope = offering_scope_predicate(user)
+    if scope is None:
+        return
+    accessible = (await db.exec(
+        select(CourseOffering.id).where(
+            CourseOffering.id == record.course_offering_id,
+            scope,
+        ).limit(1)
+    )).first()
+    if accessible is None:
+        raise HTTPException(status_code=404, detail="Correction request not found in your academic scope.")
+
+
 async def fetch_corrections_list(
     db: AsyncSession,
-    status_filter: Optional[str] = None
+    status_filter: Optional[str] = None,
+    current_user: Optional[User] = None,
 ) -> List[CorrectionQueueResponse]:
     TeacherUser = aliased(User, name="teacher")
     StudentUser = aliased(User, name="student")
@@ -56,6 +72,11 @@ async def fetch_corrections_list(
             stmt = stmt.where(CorrectionRequest.status == target_status)
         except ValueError:
             pass
+
+    if current_user is not None:
+        scope = offering_scope_predicate(current_user, AttendanceRecord.course_offering_id)
+        if scope is not None:
+            stmt = stmt.where(scope)
 
     stmt = stmt.order_by(CorrectionRequest.applied_on.desc())
     results = (await db.exec(stmt)).all()
@@ -92,21 +113,23 @@ async def fetch_corrections_list(
 @router.get("", response_model=List[CorrectionQueueResponse], tags=["HOD - Corrections Queue"])
 async def list_corrections(
     status: Optional[str] = None,
-    admin_id: int = Depends(require_hod),
+    _coordinator_id: int = Depends(require_coordinator),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     """Fetch correction requests for the admin/HOD dashboard with optional status filter (ALL, PENDING, APPROVED, REJECTED)."""
-    return await fetch_corrections_list(db, status_filter=status)
+    return await fetch_corrections_list(db, status_filter=status, current_user=current_user)
 
 
 @router.get("/pending", response_model=List[CorrectionQueueResponse], tags=["HOD - Corrections Queue"])
 async def get_pending_corrections(
     status: Optional[str] = "PENDING",
-    admin_id: int = Depends(require_hod),
+    _coordinator_id: int = Depends(require_coordinator),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     """Fetch pending correction requests for backward compatibility or with status override."""
-    return await fetch_corrections_list(db, status_filter=status)
+    return await fetch_corrections_list(db, status_filter=status, current_user=current_user)
 
 
 @router.post("/{request_id}/resolve", status_code=status.HTTP_200_OK, tags=["HOD - Corrections Queue"])
@@ -138,6 +161,7 @@ async def resolve_correction(
     record = await db.get(AttendanceRecord, correction.attendance_record_id)
     if not record:
         raise HTTPException(status_code=404, detail="Original attendance record not found.")
+    await ensure_attendance_record_in_scope(record, current_admin, db)
 
     # 3. Enforce the 7-day Escalation Window
     if (datetime.utcnow().date() - record.date) > timedelta(days=7):
@@ -212,6 +236,11 @@ async def bulk_resolve_corrections(
         record = await db.get(AttendanceRecord, correction.attendance_record_id)
         if not record:
             errors.append(f"Original record for request #{req_id} not found.")
+            continue
+        try:
+            await ensure_attendance_record_in_scope(record, current_admin, db)
+        except HTTPException:
+            errors.append(f"Request #{req_id} is outside your academic scope.")
             continue
 
         if (today - record.date) > timedelta(days=7):

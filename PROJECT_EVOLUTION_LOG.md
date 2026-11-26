@@ -405,6 +405,12 @@ This section provides formal mathematical derivations, definitions, and code map
 
 ---
 
+### 2.8. Scoped At-Risk Attendance Report
+* **Problem Statement & Variables:** For student $s$ and course offering $c$, count only finalized attendance sessions that were held. Let $H_c$ be the total periods held for the offering, and let $A_{s,c}$ be the periods the student attended.
+* **Derivation:** A submitted held session contributes its `duration_periods` (or 1 when absent) to $H_c$. If its record for $s$ has status `PRESENT`, add the same duration to $A_{s,c}$. The attendance rate is $P_{s,c}=\operatorname{round}(100A_{s,c}/H_c,1)$ for $H_c>0$. An at-risk row is returned exactly when $P_{s,c}<T$, where $T$ is the requested cutoff (default 75%). Unsubmitted and not-held sessions contribute zero; the denominator is never zero because $H_c>0$ is required.
+* **Example:** If submitted held sessions total $H_c=12$ periods and a student attended $A_{s,c}=7$, then $P=\operatorname{round}(100\times7/12,1)=58.3\%$. The student appears for $T=75\%$ because $58.3<75$.
+* **Code Mapping:** `app/api/v1/web/academic_reports.py:get_at_risk_students` implements the duration-weighted query for `GET /api/v1/web/academic/attendance/at-risk`; the query is also constrained by the requester's HOD department or Coordinator program/section assignments.
+
 ## 3. Cross-Platform Feature Matrix
 
 | Capability / Feature | Backend (`Attendance_backend`) | Web Dashboard (`Attendance_frontend`) | Android App (`AttendanceApp`) | Architecture Status |
@@ -430,10 +436,239 @@ This section provides formal mathematical derivations, definitions, and code map
 | **Student Defaulters Drilldown**| `GET /mobile/attendance/course/{id}/students-summary` | N/A | At-Risk View, Cutoff Chips (<75%, <65%, <50%, Custom Slider), Search | 🟢 Fully Active |
 | **Role-Adaptive Push Preferences**| Scope-targeted push payloads & metadata | N/A | Dedicated `NotificationSettingsScreen`, DataStore filters, role separation | 🟢 Fully Active |
 | **Real-Time Session Aggregation** | SQL `GROUP BY` + `case()` aggregation on `/history` | N/A | Server-authoritative turnout math, responsive bar chart engine | 🟢 Fully Active |
+| **HOD/Coordinator Scoped Academic Operations** | Scoped dashboard, attendance risk report, leave queue, corrections, timetable sync, academic directory | API contract available; UI integration pending | N/A | 🟡 Backend active; frontend pending |
 
 ---
 
 ## 4. Chronological Chat & Development Activity Trail
+
+### Session: 2026-11-24 19:12:27 IST — HOD & Coordinator Backend Scope and Dashboard APIs
+* **Scope:** Backend API authorization, HOD/Coordinator academic operations, and tests. No frontend code was changed.
+* **Features Added:** Added server-derived academic scope predicates for HOD department and Coordinator program/section assignments. Added scoped academic summary and paginated at-risk attendance endpoints, plus a paginated leave queue with status filtering. Enabled Coordinator access to assigned-section listing, bulk enrollment, and correction queue routes where the Coordinator workflow requires them. Scoped attendance reports, correction handling, management listings/mutations, and timetable read/sync/history/rollback operations. Restricted global user listing, university hierarchy mutations, global subject edits, and timetable-wide sync functions to Admin where no safe lower-role scope exists.
+* **Mathematical Formulations Applied:** Added Section 2.8 documenting duration-weighted attendance: $H_c=\sum$ durations of submitted held sessions, $A_{s,c}=\sum$ durations of PRESENT records, $P_{s,c}=\operatorname{round}(100A_{s,c}/H_c,1)$ for $H_c>0$, and at-risk iff $P_{s,c}<T$. Example: $A=7,H=12$ gives $58.3\%$, below a $75\%$ cutoff. Implemented in `app/api/v1/web/academic_reports.py:get_at_risk_students`.
+* **Features Removed / Deprecated:** No data or endpoint was removed. Broader HOD access to global user records and unrestricted academic hierarchy edits was narrowed to Admin to enforce least privilege.
+* **Bugs & Regressions Resolved:** Closed cross-department access paths in user listing and timetable sync operations; scoped pending leave/correction workflows and management mutations to the authenticated assignment rather than trusting client-supplied scope IDs. HOD term creation now requires a batch inside the HOD's department; the current HOD UI must send that scoped `batch_id` when integrated.
+* **Verification & Testing Conducted:** `python -m compileall -q app tests` completed successfully. Focused pytest command `python -m pytest -q tests/test_academic_scope_and_leave_queue.py tests/test_attendance_session_list.py` passed: 8 passed, 11 warnings. `git diff --check` passed; Git reported only expected LF-to-CRLF working-copy notices.
+
+### Session: 2026-11-23 01:28:00 IST — First-Time Login Password Setup Screen UI Overhaul
+* **Scope:** Android Auth UI (`CreatePasswordScreen.kt`, `NavGraph.kt`).
+* **Design & UX Transformation:**
+  - Modernized the initial bare 70-line scaffold for `CreatePasswordScreen` to match Gautam Buddha University's signature visual identity and styling standard established by `LoginScreen` and `ForgotPasswordScreen`.
+  - Added Gautam Buddha University circular logo surface with soft shadow elevation and brand identity badge (`First-time setup` pill).
+  - Designed clean elevated card with rounded corners (`20.dp`), soft border, and primary focused state.
+  - Implemented secure input fields with leading icons (`Lock` & `Key`) and eye toggles for password visibility (`Visibility` / `VisibilityOff`).
+  - Added live interactive password requirements checklist:
+    1. At least 8 characters long (`hasMinLength`)
+    2. Different from temporary password (`isDifferentFromOld`)
+    3. Passwords match (`passwordsMatch`) with real-time green check badge.
+  - Implemented smooth animated error banner (`AuthUiState.Error`).
+  - Integrated safe fallback navigation: Top bar back button and "Sign in with a different account" link allowing users to safely abort if they logged into the wrong account.
+* **Verification & Testing Conducted:**
+  - Verified Kotlin compilation with `compileDebugKotlin` (`BUILD SUCCESSFUL in 28s`).
+  - Maintained commitment: No APK assembly performed (`assembleDebug` was not invoked).
+
+### Session: 2026-11-23 01:19:00 IST — Secret Isolation & Git Exposure Prevention for Backend URL
+* **Scope:** Android Build Configuration (`build.gradle.kts`, `local.properties`).
+* **Vulnerability & Exposure Avoided:**
+  - Hardcoding private or tunnel backend domains directly into tracked files (`build.gradle.kts`) exposes backend infrastructure endpoints to public GitHub repositories upon commit and push.
+* **Security Isolation Architecture:**
+  1. Configured [local.properties](file:///D:/Attendance%20app/AttendanceApp/app/local.properties) (which is permanently excluded in `.gitignore`) with `ATTENDANCE_API_BASE_URL=https://api.akshitsinghhdev.qzz.io/api/v1/`.
+  2. Updated [build.gradle.kts](file:///D:/Attendance%20app/AttendanceApp/app/app/build.gradle.kts) to resolve the backend URL with priority: Gradle Property $\rightarrow$ Environment Variable $\rightarrow$ `local.properties` $\rightarrow$ generic safe fallback (`https://api.example.com/api/v1/`).
+  3. Verified that `BuildConfig.API_BASE_URL` cleanly generates the local private URL while keeping Git repositories 100% free of private backend URLs.
+* **Verification & Testing Conducted:**
+  - Confirmed `local.properties` is untracked by `git status`.
+  - Verified Kotlin compilation via `compileDebugKotlin` (`BUILD SUCCESSFUL in 36s`).
+  - Confirmed generated `BuildConfig.java` outputs the private URL without exposing it in tracked source files.
+  - Stood by strict commitment: No APK assembly performed (`assembleDebug` was not invoked).
+
+### Session: 2026-11-23 01:00:00 IST — Android Security Hardening: Auto-Backup & Reinstall Session Leak Prevention
+* **Scope:** Android Security & Session Management (`AndroidManifest.xml`, `data_extraction_rules.xml`, `backup_rules.xml`).
+* **Vulnerability Identified:**
+  - When the app was uninstalled and manually reinstalled, an active session (e.g. Teacher login) persisted automatically without re-authenticating.
+  - **Root Cause:** In `AndroidManifest.xml`, `android:allowBackup="true"` was enabled by default without any data extraction rules. On Android 6.0 through Android 14, Android Auto Backup and Google Drive cloud sync automatically back up Jetpack DataStore files (`files/datastore/auth.preferences_pb`) and local storage. Upon manual reinstallation, Google Play Services silently restored the backed-up session DataStore, restoring authentication tokens and role bypass directly to the dashboard.
+* **Security Hardening Implemented:**
+  1. Disabled Android Auto Backup: `android:allowBackup="false"`.
+  2. Disabled full backup content: `android:fullBackupContent="@xml/backup_rules"` with full exclusion of `sharedpref`, `root`, `file`, and `database`.
+  3. Added modern Android 12+ (API 31+) data extraction rules: `android:dataExtractionRules="@xml/data_extraction_rules"` to strictly block cloud backup and device-to-device transfer of authentication and session data.
+  4. Added `android:hasFragileUserData="false"` to prevent Android 10+ OS uninstall dialog from offering a "Keep app data" prompt to retain credentials across uninstalls.
+* **Verification & Testing Conducted:**
+  - Verified compilation with `compileDebugKotlin` (`BUILD SUCCESSFUL in 32s`).
+  - Stood by strict commitment: No APK assembly performed (`assembleDebug` was not invoked).
+
+### Session: 2026-11-23 00:52:00 IST — Student Dashboard Header Document Icon Removal
+* **Scope:** Android Student App (`StudentDashboardScreen.kt`).
+* **Design Refinement:**
+  - Removed the `[ 📄 ]` document icon button from the top-right header cluster of `StudentDashboardScreen`.
+  - The dashboard header is now restored to the clean, uncluttered two-action cluster: `[ 🔔 Notifications ]` and `[ (ST) Profile Avatar ]`.
+  - Access to the "University Documents & Forms" screen is preserved inside `ProfileScreen.kt` under "Preferences & Security".
+* **Verification & Testing Conducted:**
+  - Verified compilation via `compileDebugKotlin` (`BUILD SUCCESSFUL in 22s`).
+  - Preserved directive: No APK build executed (`assembleDebug` was not invoked).
+
+### Session: 2026-11-23 00:49:00 IST — Student Timetable Header Personal Name Removal & Class-Centric Polish
+* **Scope:** Android Student App (`StudentTimetableScreen.kt`, `StudentClassDetailsCard`).
+* **Design Refinement:**
+  - Removed student personal name from the timetable header card.
+  - Formatted the card around class, department, and section:
+    - Top Pill: `GBU 2026-27 (ODD SEMESTER) • CLASS TIMETABLE`
+    - Main Title: Department (e.g. `Computer Science & Engineering`).
+    - Subtitle: `"${className} • Section: ${section} • ${school}"` (e.g. `Integrated Btech-Mtech • Section: CS-IV-A • School of ICT`).
+    - Bottom Row: `● Lecture  ● Lab` and `Total: 23 slots/wk`.
+* **Verification & Testing Conducted:**
+  - Verified compilation via `compileDebugKotlin` (`BUILD SUCCESSFUL in 27s`).
+  - Preserved directive: No APK build executed (`assembleDebug` was not invoked).
+
+### Session: 2026-11-23 00:44:00 IST — Student Timetable Header Navy Card Harmonization
+* **Scope:** Android Student App (`StudentTimetableScreen.kt`, `StudentClassDetailsCard`).
+* **Design & Theme Alignment:**
+  - Replaced the plain white student timetable header card with the Teacher App's signature deep navy theme (`NavyHeader` / `#1A2758`).
+  - Top Pill: Translucent badge (`Color.White.copy(alpha = 0.15f)`) hosting `GBU 2026-27 (ODD SEMESTER) • STUDENT WEEKLY SCHEDULE`.
+  - Main Title: Bold 20sp white header displaying student full name and section, e.g., `Akshit Sharma (CS-IV-A)`.
+  - Subtitle: 12sp muted white text displaying the degree program and school, e.g., `Integrated Btech-Mtech • SOICT`.
+  - Bottom Row:
+    - Left side: Color-coded dots for `● Lecture` (Blue `#60A5FA`) and `● Lab` (Green `#34D399`) in clean white text.
+    - Right side: Translucent capsule pill (`Color.White.copy(alpha = 0.2f)`) showing total workload: `Total: 23 slots/wk`.
+* **Verification & Testing Conducted:**
+  - Verified compilation via `compileDebugKotlin` (`BUILD SUCCESSFUL in 27s`).
+  - Preserved directive: No APK build executed (`assembleDebug` was not invoked).
+
+### Session: 2026-11-23 00:34:00 IST — Attendance Planner Projected Overall Removal & Symmetrical Card Grid
+* **Scope:** Android Student App (`AttendancePlannerScreen.kt`).
+* **Design & Layout Overhaul:**
+  - Removed the bulky top Projected Overall Hero Card, immediately placing the screen focus on Quick Scenarios and individual Subject Cards.
+  - Symmetrical 50/50 Stepper Alignment:
+    - Wrapped `Attend` and `Miss` capsules in equal `Modifier.weight(1f)` blocks.
+    - Inside each capsule, set `horizontalArrangement = Arrangement.SpaceBetween` with label on the left and `[-] +N [+]` controls on the right, ensuring stepper buttons align on the exact same vertical axis across all cards in the list.
+  - Uniform Container Heights:
+    - Applied `heightIn(min = 26.dp)` with `Alignment.CenterStart` and single-line ellipsis to the status/advice banner.
+    - Title and subtitle now have strict `maxLines = 1` with ellipsis.
+    - Every subject card now maintains identical heights, proportions, and symmetry regardless of text length.
+* **Verification & Testing Conducted:**
+  - Verified compilation via `compileDebugKotlin` (`BUILD SUCCESSFUL in 42s`).
+  - Preserved directive: No APK build executed (`assembleDebug` was not invoked).
+
+### Session: 2026-11-23 00:27:00 IST — University Document Cards Compact Polish (Description Stripped)
+* **Scope:** Android Student App (`UniversityDocumentsScreen.kt`).
+* **Design Refinement:**
+  - Removed multi-line description text block from `DocumentItemCard`.
+  - Cards now display strictly essential metadata: Red `PDF` badge, Document Title, Issuing Authority, Category Tag, Ref Number, and `Date • Size`, followed by the action buttons (`View`, `Save`, `Share`).
+  - Significantly reduces card height by ~35%, allowing 3 to 4 documents to be viewed comfortably on screen at once.
+* **Verification & Testing Conducted:**
+  - Verified compilation via `compileDebugKotlin` (`BUILD SUCCESSFUL in 34s`).
+  - Preserved directive: No APK build executed (`assembleDebug` was not invoked).
+
+### Session: 2026-11-23 00:23:00 IST — University Documents & Forms Hub Implementation
+* **Scope:** Android Student App (`UniversityDocumentsScreen.kt`, `StudentDashboardScreen.kt`, `ProfileScreen.kt`, `NavGraph.kt`, `Routes.kt`).
+* **Feature Overview:**
+  - Added a dedicated "University Documents & Forms" screen providing 1-tap view, save/download, and share functionality for official university circulars, academic calendars, and administrative proformas.
+  - Placed a clean Document icon (`[ 📄 ]`) in the top-right header cluster of `StudentDashboardScreen` right next to the Notification Bell (`[ 🔔 ]`) and Profile Avatar (`[ (ST) ]`).
+  - Also embedded a direct entry link inside `ProfileScreen.kt` under "Preferences & Security".
+* **Pre-seeded Official Gautam Buddha University (GBU) Documents:**
+  1. *GBU Academic Calendar 2026–2027* (Office of Dean Academics, Ref: `GBU.-010/Acad./021/2026-123`).
+  2. *Official University Holiday Order 2026* (Office of Registrar, Ref: `GBU-029/Admn./Pradhikari/43/2026-2070`).
+  3. *Student Official Email ID (`@gbu.ac.in`) Form* (Central Computer Centre / ICT Cell).
+  4. *Back Paper & Repeat Course Examination Form* (Examination Division).
+  5. *Hostel Outpass & Night Leave Permission Slip* (Chief Warden Office).
+  6. *Consolidated University & Hostel No-Dues Clearance Form* (Student Affairs & Accounts).
+  7. *Bonafide Student Certificate Application* (Academic Section).
+* **UI & UX Highlights:**
+  - Real-time search by keyword across document titles, descriptions, authorities, and reference numbers.
+  - Category filter chips: `All`, `Calendars`, `Holidays`, `Student Forms`, `Exams`, `Hostel & Admin`.
+  - Crisp M3 cards with red `PDF` type badges, official reference numbers, dates, file sizes, and 1-tap View/Save/Share actions.
+* **Verification & Testing Conducted:**
+  - Verified compilation via `compileDebugKotlin` (`BUILD SUCCESSFUL in 35s`).
+  - Preserved directive: No APK build executed (`assembleDebug` was not invoked).
+
+### Session: 2026-11-22 23:46:00 IST — Compact Planner Card Redesign & Shortfall Logic Disambiguation
+* **Scope:** Android Student App (`AttendancePlannerScreen.kt`).
+* **Design & Layout Polish:**
+  - Card height reduced from ~220dp down to ~125dp (~43% reduction in vertical footprint).
+  - Replaced giant rectangular stepper cards with elegant, rounded capsule pills (`CompactStepper`) housing `Attend` and `Miss` controls inline on a single row.
+  - Added compact `↺` reset icon button directly inline on the stepper row.
+  - Streamlined advice container into a slim 26dp status strip with clear disambiguation:
+    - When no adjustment: `"⚠ Must attend next $baseNeeded consecutive classes to reach 75%"`
+    - When simulated: `"⚠ Shortfall: still need +$needed more attendances in a row to reach 75%"`
+* **Verification & Testing Conducted:**
+  - Verified with `compileDebugKotlin` via Gradle with `BypassSandbox: true` (`BUILD SUCCESSFUL in 41s`).
+  - Preserved directive: No APK build executed (`assembleDebug` was not invoked).
+
+### Session: 2026-11-22 23:35:00 IST — Attendance Planner Mathematical & UX Architecture Overhaul
+* **Scope:** Android Student App (`AttendancePlannerScreen.kt`, `StudentViewModel.kt`).
+* **Problems Identified & User Feedback:**
+  - In `AttendancePlannerScreen.kt`, Industrial Training (0/0 held, exempt course) pre-populated with arbitrary 10 upcoming and 8 attended, printing mathematically false advice: `"Then: You will be exactly at the 75% limit"` despite $8/10 = 80.0\%$.
+  - Hero card warned `"Warning: You'd drop below the mandatory 75% threshold"` when attendance actually improved from 30.6% to 56.6% (+26.0%).
+  - Dual steppers ("Upcoming classes" and "Attend") caused high cognitive load and forced mental subtraction on the student.
+  - Courses with `requires_attendance = false` were inadvertently included in planner lists due to an un-filtered map in `loadDashboard()`.
+* **Changes Implemented:**
+  1. **Exempt Course Filtering & Zero Baseline:**
+     - Enforced `filter { it.requires_attendance }` across all initialization points (`init`, `loadAll`, `loadDashboard`, and `resetPlanner`).
+     - Defaults initialized to `plannedAttend = 0, plannedMiss = 0` so the planner accurately reflects current student reality (+0.0%) when opened.
+  2. **Intuitive Dual Simulation (Attend vs Miss):**
+     - Replaced confusing "Upcoming" vs "Attend" steppers with two balanced, color-coded blocks:
+       - **Attend Next:** `[-] +N [+]` (Soft emerald green tint when active)
+       - **Miss Next:** `[-] +N [+]` (Soft amber/red tint when active)
+     - Added quick "Reset subject" action on each modified card.
+  3. **Mathematically Rigorous Bunk & Recovery Advice:**
+     - Target criteria $T = 75\% = \frac{3}{4}$:
+       - If $P \ge 75\%$: $m = \lfloor \frac{4A - 3H}{3} \rfloor$.
+         - If $m > 0$: `"✓ Can safely miss next $m$ class(es) without dropping below 75%"`
+         - If $m == 0$: `"✓ Safe limit reached • Missing next class drops you below 75%"`
+       - If $P < 75\%$: $n = \max(1, 3H - 4A)$.
+         - `"⚠ Must attend next $n$ consecutive class(es) to reach 75%"`
+  4. **Dynamic Hero Card Logic:**
+     - Status message contextually evaluates current vs projected percentage:
+       - Current $\ge 75\%$, Projected $\ge 75\%$: On track to maintain 75%.
+       - Current $< 75\%$, Projected $\ge 75\%$: Simulation brings student above 75%.
+       - Current $\ge 75\%$, Projected $< 75\%$: Warns that plan drops student below 75%.
+       - Current $< 75\%$, Projected $< 75\%$: Remains below 75% (showing exact overall attendances needed).
+* **Verification & Testing Conducted:**
+  - Verified with `compileDebugKotlin` via Gradle with `BypassSandbox: true` (`BUILD SUCCESSFUL in 35s`).
+  - Preserved directive: No APK build executed (`assembleDebug` was not invoked).
+
+### Session: 2026-11-22 23:18:00 IST — Extra Class Due Badge White Theme Contrast Polish
+* **Scope:** Android Teacher App (`TeacherClassesScreen.kt`).
+* **Design Refinement Implemented:**
+  - Replaced the low-contrast yellowish/beige pill (`#FEF3C7` with `#B45309` text) on the `+ Extra Class` button.
+  - Implemented a clean, pure white capsule pill (`Color.White`) with bold Deep Navy text (`PrimaryBlue` / `#002D62`) for `"$makeupCount Due"`.
+  - Creates a sharp, high-contrast, polished badge that sits cleanly on the deep navy button without color clashing.
+* **Verification & Testing Conducted:**
+  - Ran `compileDebugKotlin` via Gradle with `BypassSandbox: true`.
+  - Preserved directive: No APK build executed (`assembleDebug` was not invoked).
+
+### Session: 2026-11-22 23:12:00 IST — Offline Roll Call Return & Cache-First State Preservation
+* **Scope:** Android Teacher App (`TeacherViewModel.kt`, `NavGraph.kt`).
+* **Problem Addressed & User Feedback:**
+  - When submitting or editing attendance in offline mode, returning to `TeacherClassesScreen` initially flashed an empty "No internet connection. Connect to load your scheduled classes. [Retry]" error screen, which only loaded the cached data after manually tapping Retry.
+  - Root cause:
+    1. In `NavGraph.kt:329`, `onSubmitted` invoked `loadSchedule(isRefresh = true)`.
+    2. Passing `isRefresh = true` forced `_schedule.value = ScheduleUiState.Loading`.
+    3. The subsequent network call failed due to offline connectivity, triggering `catch (e: Exception)`.
+    4. Because the state was `ScheduleUiState.Loading`, it emitted `ScheduleUiState.Error("No internet connection...")`, wiping out the UI even though valid cached classes existed on disk.
+    5. Similarly, `loadPendingClasses()` set `_pending.value = PendingUiState.Loading`, clearing pending metrics to "0 of 0 Conducted" when offline.
+* **Changes Implemented:**
+  1. **Cache-First Offline State Preservation:**
+     - Updated `loadSchedule()` in `TeacherViewModel.kt` to always check and emit cached classes (`ScheduleUiState.Loaded`) immediately if disk cache exists, avoiding artificial loading states.
+     - In the network failure `catch` block, if state is not already `Loaded`, it verifies disk cache once more before falling back to `ScheduleUiState.Error`.
+     - In `loadPendingClasses()`, preserved existing loaded state upon offline errors.
+  2. **Submissions Routing:**
+     - Changed `NavGraph.kt` `onSubmitted` hook to invoke `loadSchedule(isRefresh = false)`, seamlessly displaying cached classes and newly submitted markers without error screens.
+* **Verification & Testing Conducted:**
+  - Ran `compileDebugKotlin` via Gradle with `BypassSandbox: true`.
+  - Preserved directive: No APK build executed (`assembleDebug` was not invoked).
+
+### Session: 2026-11-22 23:02:00 IST — Live Countdown & Relative Class Timing on Teacher Today's Cards
+* **Scope:** Android Teacher App (`TeacherClassesScreen.kt`, `ClassCard`, `getTeacherRelativeClassTime`).
+* **Feature Implemented & User Feedback:**
+  - Added real-time countdown / status label to the Time row of each class card in the Teacher app's "Today's Classes" tab, matching the student dashboard behavior:
+    - **Upcoming ($\ge 1$ hr):** `"in 2 hrs"`, `"in 3 hrs"`, etc. (or `"in 2h 15m"`) in semi-bold `PrimaryBlue`.
+    - **Starting Soon ($\le 30$ mins):** `"in 25 mins"`, `"in 15 mins"` in warm amber `#D97706`.
+    - **Currently Active (Happening Now):** `"● Ongoing"` with live emerald green pulsing indicator dot (`#059669`).
+    - **Completed Sessions:** `"Completed"` in `TextGray`.
+  - Added reactive 30-second ticking loop (`LaunchedEffect(Unit) { while (true) { delay(30_000L); currentTime = LocalTime.now() } }`) ensuring countdown intervals tick down smoothly without requiring manual screen reload.
+  - Positioned at the right end of the Time row (`Arrangement.SpaceBetween`) as clean, unboxed text across from `🕒 12:30 PM - 01:30 PM`.
+* **Verification & Testing Conducted:**
+  - Ran `compileDebugKotlin` via Gradle with `BypassSandbox: true`.
+  - Preserved directive: No APK build executed (`assembleDebug` was not invoked).
 
 ### Session: 2026-11-22 04:40:00 IST — Session Record Card 2-Tier Architecture & Room Wrapping Prevention
 * **Scope:** Android Student App (`SubjectDetailScreen.kt`, `SessionRecordCard`).

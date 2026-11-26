@@ -9,7 +9,16 @@ from sqlalchemy import func, distinct
 
 from app.core.database import get_session
 from app.core.security import get_password_hash
-from app.api.deps import require_hod, require_admin, require_coordinator
+from app.api.deps import get_current_user, require_hod, require_admin, require_coordinator
+from app.core.academic_scope import (
+    offering_scope_predicate,
+    batch_scope_predicate,
+    section_scope_predicate,
+    student_scope_predicate,
+    term_scope_predicate,
+    programme_scope_predicate,
+    department_scope_predicate,
+)
 from app.models.academic import (
     School,
     Department,
@@ -80,6 +89,30 @@ from app.schemas.user import (
 )
 
 router = APIRouter()
+
+
+def _is_university_admin(user: User) -> bool:
+    return any(getattr(a.role, "value", str(a.role)).upper() == RoleEnum.ADMIN.value
+               for a in user.role_assignments or [])
+
+
+async def _ensure_batch_in_scope(batch_id: int, user: User, db: AsyncSession) -> None:
+    scope = batch_scope_predicate(user, Batch.id)
+    if scope is None:
+        return
+    found = (await db.exec(
+        select(Batch.id).where(Batch.id == batch_id, scope).limit(1)
+    )).first()
+    if found is None:
+        raise HTTPException(status_code=404, detail="Batch not found in your academic scope.")
+
+
+async def _ensure_term_in_scope(term: AcademicTerm, user: User, db: AsyncSession) -> None:
+    if _is_university_admin(user):
+        return
+    if term.batch_id is None:
+        raise HTTPException(status_code=404, detail="University-wide terms can only be managed by Admin.")
+    await _ensure_batch_in_scope(term.batch_id, user, db)
 
 
 # ============================================================================
@@ -252,7 +285,7 @@ async def list_users(
     search: Optional[str] = Query(default=None),
     page: int = Query(default=1, ge=1),
     size: int = Query(default=50, ge=1, le=100),
-    user_id: int = Depends(require_hod),  # <-- Changed dependency here
+    user_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_session)
 ):
     """List users with pagination, optional role and search filtering, and eagerly loaded student profiles."""
@@ -592,7 +625,7 @@ async def update_user_roles(
 @router.post("/schools", status_code=status.HTTP_201_CREATED, response_model=SchoolResponse, tags=["Academic Flow - Hierarchy"])
 async def create_school(
     payload: SchoolCreate,
-    admin_id: int = Depends(require_hod),
+    admin_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_session)
 ):
     existing = (await db.exec(
@@ -626,7 +659,7 @@ async def get_schools(
 @router.post("/departments", status_code=status.HTTP_201_CREATED, response_model=DepartmentResponse, tags=["Academic Flow - Hierarchy"])
 async def create_department(
     payload: DepartmentCreate,
-    admin_id: int = Depends(require_hod),
+    admin_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_session)
 ):
     existing = (await db.exec(
@@ -665,11 +698,15 @@ async def create_department(
 async def get_departments(
     school_code: Optional[str] = Query(default=None),
     admin_id: int = Depends(require_hod),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     stmt = select(Department).options(selectinload(Department.school))
     if school_code:
         stmt = stmt.join(Department.school).where(School.code == school_code.upper().strip())
+    department_scope = department_scope_predicate(current_user, Department.id)
+    if department_scope is not None:
+        stmt = stmt.where(department_scope)
     
     result = await db.exec(stmt.order_by(Department.name))
     departments = result.all()
@@ -690,11 +727,18 @@ async def get_departments(
 async def create_programme(
     payload: ProgrammeCreate,
     admin_id: int = Depends(require_hod),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     dept = (await db.exec(select(Department).where(Department.code == payload.department_code.upper()))).first()
     if not dept:
         raise HTTPException(status_code=404, detail=f"Department code '{payload.department_code}' not found.")
+
+    department_scope = department_scope_predicate(current_user, Department.id)
+    if department_scope is not None and (await db.exec(
+        select(Department.id).where(Department.id == dept.id, department_scope).limit(1)
+    )).first() is None:
+        raise HTTPException(status_code=404, detail="Department not found in your academic scope.")
 
     existing = (await db.exec(select(Programme).where(Programme.code == payload.code.upper()))).first()
     if existing:
@@ -722,11 +766,15 @@ async def create_programme(
 async def get_programmes(
     department_code: Optional[str] = Query(default=None),
     admin_id: int = Depends(require_hod),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     stmt = select(Programme, Department).join(Department)
     if department_code:
         stmt = stmt.where(Department.code == department_code.upper())
+    programme_scope = programme_scope_predicate(current_user)
+    if programme_scope is not None:
+        stmt = stmt.where(programme_scope)
         
     result = await db.exec(stmt.order_by(Programme.name))
     
@@ -746,16 +794,28 @@ async def update_programme(
     programme_id: int,
     payload: ProgrammeUpdate,
     admin_id: int = Depends(require_hod),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     prog = await db.get(Programme, programme_id)
     if not prog:
         raise HTTPException(status_code=404, detail="Programme not found.")
 
+    programme_scope = programme_scope_predicate(current_user)
+    if programme_scope is not None and (await db.exec(
+        select(Programme.id).where(Programme.id == programme_id, programme_scope).limit(1)
+    )).first() is None:
+        raise HTTPException(status_code=404, detail="Programme not found in your academic scope.")
+
     if payload.department_code:
         dept = (await db.exec(select(Department).where(Department.code == payload.department_code.upper().strip()))).first()
         if not dept:
             raise HTTPException(status_code=404, detail=f"Department code '{payload.department_code}' not found.")
+        department_scope = department_scope_predicate(current_user, Department.id)
+        if department_scope is not None and (await db.exec(
+            select(Department.id).where(Department.id == dept.id, department_scope).limit(1)
+        )).first() is None:
+            raise HTTPException(status_code=404, detail="Department not found in your academic scope.")
         prog.department_id = dept.id
 
     if payload.code:
@@ -792,11 +852,20 @@ async def update_programme(
 async def create_specialization(
     payload: SpecializationCreate,
     admin_id: int = Depends(require_hod),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     prog = (await db.exec(select(Programme).where(Programme.code == payload.programme_code.upper()))).first()
     if not prog:
         raise HTTPException(status_code=404, detail=f"Programme code '{payload.programme_code}' not found.")
+
+    programme_scope = programme_scope_predicate(current_user)
+    if programme_scope is not None:
+        accessible = (await db.exec(
+            select(Programme.id).where(Programme.id == prog.id, programme_scope).limit(1)
+        )).first()
+        if accessible is None:
+            raise HTTPException(status_code=404, detail="Programme not found in your academic scope.")
 
     existing = (await db.exec(select(Specialization).where(Specialization.code == payload.code.upper()))).first()
     if existing:
@@ -822,11 +891,15 @@ async def create_specialization(
 async def get_specializations(
     programme_code: Optional[str] = Query(default=None),
     admin_id: int = Depends(require_hod),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     stmt = select(Specialization, Programme).join(Programme)
     if programme_code:
         stmt = stmt.where(Programme.code == programme_code.upper())
+    programme_scope = programme_scope_predicate(current_user)
+    if programme_scope is not None:
+        stmt = stmt.where(programme_scope)
         
     result = await db.exec(stmt.order_by(Specialization.name))
     
@@ -846,6 +919,7 @@ async def get_specializations(
 async def create_batch(
     payload: BatchCreate,
     admin_id: int = Depends(require_hod),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     programme = (await db.execute(
@@ -854,6 +928,14 @@ async def create_batch(
     
     if not programme:
         raise HTTPException(status_code=404, detail=f"Programme '{payload.programme_code}' not found")
+
+    programme_scope = programme_scope_predicate(current_user)
+    if programme_scope is not None:
+        accessible = (await db.exec(
+            select(Programme.id).where(Programme.id == programme.id, programme_scope).limit(1)
+        )).first()
+        if accessible is None:
+            raise HTTPException(status_code=404, detail="Programme not found in your academic scope.")
 
     spec = None
     if payload.specialization_code and payload.specialization_code.strip():
@@ -890,11 +972,15 @@ async def create_batch(
 async def get_batches(
     specialization_id: Optional[int] = Query(default=None),
     admin_id: int = Depends(require_hod),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     stmt = select(Batch)
     if specialization_id:
         stmt = stmt.where(Batch.specialization_id == specialization_id)
+    batch_scope = batch_scope_predicate(current_user)
+    if batch_scope is not None:
+        stmt = stmt.where(batch_scope)
     result = await db.exec(stmt.order_by(Batch.start_year.desc()))
     return result.all()
 
@@ -904,12 +990,16 @@ async def get_batches(
 async def create_section(
     payload: SectionCreate,
     admin_id: int = Depends(require_hod),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     batch = await db.get(Batch, payload.batch_id)
     term = await db.get(AcademicTerm, payload.term_id)
     if not batch or not term:
         raise HTTPException(status_code=404, detail="Invalid Batch ID or Term ID provided.")
+    await _ensure_batch_in_scope(batch.id, current_user, db)
+    if term.batch_id is not None and term.batch_id != batch.id:
+        raise HTTPException(status_code=400, detail="Academic term does not belong to the selected batch.")
 
     existing = (await db.exec(
         select(Section).where(
@@ -941,7 +1031,8 @@ async def create_section(
 async def get_all_sections(
     batch_id: Optional[int] = Query(default=None),
     term_id: Optional[int] = Query(default=None),
-    admin_id: int = Depends(require_hod),
+    _coordinator_id: int = Depends(require_coordinator),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     stmt = (
@@ -966,6 +1057,9 @@ async def get_all_sections(
         stmt = stmt.where(Section.batch_id == batch_id)
     if term_id:
         stmt = stmt.where(Section.term_id == term_id)
+    scope = section_scope_predicate(current_user)
+    if scope is not None:
+        stmt = stmt.where(scope)
     result = await db.exec(stmt.order_by(Section.name))
 
     # Fast count of distinct enrolled students per section
@@ -1004,10 +1098,17 @@ async def get_all_sections(
 async def create_semester(
     payload: TermCreate,
     admin_id: int = Depends(require_hod),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
+    if payload.batch_id is None and not _is_university_admin(current_user):
+        raise HTTPException(status_code=400, detail="HODs must choose a batch in their department; only Admin can create a university-wide term.")
+    if payload.batch_id is not None:
+        await _ensure_batch_in_scope(payload.batch_id, current_user, db)
     if payload.is_active:
         statement = select(AcademicTerm).where(AcademicTerm.is_active == True)
+        if not _is_university_admin(current_user):
+            statement = statement.where(AcademicTerm.batch_id == payload.batch_id)
         active_terms = (await db.exec(statement)).all()
         for t in active_terms:
             t.is_active = False
@@ -1032,9 +1133,15 @@ create_term = create_semester
 @router.get("/terms", response_model=List[AcademicTerm], tags=["HOD - Academic Setup"])
 async def get_all_semesters(
     admin_id: int = Depends(require_hod),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
-    result = await db.exec(select(AcademicTerm).order_by(AcademicTerm.start_date.desc()))
+    stmt = select(AcademicTerm)
+    scope = term_scope_predicate(current_user)
+    # Unassigned terms are university-wide calendar entries and remain visible to scoped roles.
+    if scope is not None:
+        stmt = stmt.where(or_(AcademicTerm.batch_id.is_(None), scope))
+    result = await db.exec(stmt.order_by(AcademicTerm.start_date.desc()))
     return result.all()
 
 # Backward-compatible function alias
@@ -1046,14 +1153,21 @@ async def update_semester(
     term_id: int,
     payload: TermUpdate,
     admin_id: int = Depends(require_hod),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     term = await db.get(AcademicTerm, term_id)
     if not term:
         raise HTTPException(status_code=404, detail="Academic Term not found.")
+    await _ensure_term_in_scope(term, current_user, db)
+
+    if payload.batch_id is not None:
+        await _ensure_batch_in_scope(payload.batch_id, current_user, db)
 
     if payload.is_active is True:
         statement = select(AcademicTerm).where(AcademicTerm.is_active == True, AcademicTerm.id != term_id)
+        if not _is_university_admin(current_user):
+            statement = statement.where(AcademicTerm.batch_id == (payload.batch_id or term.batch_id))
         active_terms = (await db.exec(statement)).all()
         for t in active_terms:
             t.is_active = False
@@ -1083,13 +1197,17 @@ update_term = update_semester
 async def activate_semester(
     term_id: int,
     admin_id: int = Depends(require_hod),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     term = await db.get(AcademicTerm, term_id)
     if not term:
         raise HTTPException(status_code=404, detail="Academic Term not found.")
+    await _ensure_term_in_scope(term, current_user, db)
 
     statement = select(AcademicTerm).where(AcademicTerm.is_active == True)
+    if not _is_university_admin(current_user):
+        statement = statement.where(AcademicTerm.batch_id == term.batch_id)
     active_terms = (await db.exec(statement)).all()
     for t in active_terms:
         t.is_active = False
@@ -1107,7 +1225,7 @@ activate_term = activate_semester
 @router.post("/subjects", status_code=status.HTTP_201_CREATED, response_model=Subject, tags=["HOD - Academic Setup"])
 async def create_subject(
     payload: SubjectCreate,
-    admin_id: int = Depends(require_hod),
+    admin_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_session)
 ):
     existing = (await db.exec(select(Subject).where(Subject.course_code == payload.course_code))).first()
@@ -1131,7 +1249,7 @@ async def create_subject(
 async def update_subject(
     subject_id: int,
     payload: SubjectUpdate,
-    admin_id: int = Depends(require_hod),
+    admin_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_session)
 ):
     subject = await db.get(Subject, subject_id)
@@ -1166,6 +1284,7 @@ async def get_all_subjects(
     admin_id: int = Depends(require_hod),
     db: AsyncSession = Depends(get_session)
 ):
+    # Subjects are a university-wide catalog with no department ownership column.
     result = await db.exec(select(Subject).order_by(Subject.name))
     return result.all()
 
@@ -1177,6 +1296,7 @@ async def get_all_subjects(
 @router.get("/faculty", response_model=List[FacultyResponse], tags=["HOD - Academic Setup"])
 async def get_faculty_list(
     admin_id: int = Depends(require_coordinator),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     allowed_roles = [RoleEnum.TEACHER, RoleEnum.COORDINATOR, RoleEnum.HOD, RoleEnum.ADMIN]
@@ -1207,6 +1327,7 @@ async def get_faculty_list(
 async def assign_teacher_to_class(
     payload: CourseOfferingCreate,
     admin_id: int = Depends(require_coordinator),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     teacher = await db.get(User, payload.teacher_id)
@@ -1223,6 +1344,14 @@ async def assign_teacher_to_class(
     subject = await db.get(Subject, payload.subject_id)
     if not all([term, section, subject]):
         raise HTTPException(status_code=404, detail="Invalid Term, Section, or Subject ID provided.")
+
+    scope = section_scope_predicate(current_user, Section.id)
+    if scope is not None:
+        allowed_section = (await db.exec(
+            select(Section.id).where(Section.id == payload.section_id, scope).limit(1)
+        )).first()
+        if allowed_section is None:
+            raise HTTPException(status_code=404, detail="Section not found in your academic scope.")
 
     existing_assignment = (await db.exec(
         select(CourseOffering).where(
@@ -1248,6 +1377,7 @@ async def assign_teacher_to_class(
 @router.get("/course-offerings", response_model=List[CourseOfferingListResponse], tags=["HOD - Academic Setup"])
 async def get_all_course_offerings(
     admin_id: int = Depends(require_coordinator),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     statement = (
@@ -1272,6 +1402,9 @@ async def get_all_course_offerings(
         .join(User, CourseOffering.teacher_id == User.id)
         .order_by(AcademicTerm.name, Section.name, Subject.name)
     )
+    scope = offering_scope_predicate(current_user)
+    if scope is not None:
+        statement = statement.where(scope)
     result = await db.exec(statement)
     
     return [
@@ -1295,12 +1428,21 @@ async def get_all_course_offerings(
 @router.post("/enrollments/bulk", status_code=status.HTTP_201_CREATED, tags=["HOD - Academic Setup"])
 async def bulk_enroll_students(
     payload: BulkEnrollmentCreate,
-    admin_id: int = Depends(require_hod),
+    admin_id: int = Depends(require_coordinator),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     offering = await db.get(CourseOffering, payload.course_offering_id)
     if not offering:
         raise HTTPException(status_code=404, detail="Course offering not found.")
+
+    scope = offering_scope_predicate(current_user)
+    if scope is not None:
+        allowed_offering = (await db.exec(
+            select(CourseOffering.id).where(CourseOffering.id == offering.id, scope).limit(1)
+        )).first()
+        if allowed_offering is None:
+            raise HTTPException(status_code=404, detail="Course offering not found in your academic scope.")
 
     if not payload.student_ids:
         raise HTTPException(status_code=400, detail="No student IDs provided.")
@@ -1362,6 +1504,7 @@ async def list_academic_students(
     page: int = Query(default=1, ge=1),
     size: int = Query(default=25, ge=1, le=500),
     user_id: int = Depends(require_coordinator),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     """List students with multi-level academic hierarchy filters (school, department, programme, batch, section, course)."""
@@ -1393,6 +1536,9 @@ async def list_academic_students(
         base_stmt = base_stmt.where(Programme.id == programme_id)
     if batch_id:
         base_stmt = base_stmt.where(Batch.id == batch_id)
+    student_scope = student_scope_predicate(current_user, User.id)
+    if student_scope is not None:
+        base_stmt = base_stmt.where(student_scope)
 
     if section_id:
         enrolled_in_sec = (
@@ -1460,6 +1606,9 @@ async def list_academic_students(
             .outerjoin(User, CourseOffering.teacher_id == User.id)
             .where(StudentSubjectMap.student_id.in_(u_ids))
         )
+        course_scope = offering_scope_predicate(current_user)
+        if course_scope is not None:
+            enroll_stmt = enroll_stmt.where(course_scope)
         enroll_rows = (await db.exec(enroll_stmt)).all()
         for s_id, off_id, sub_code, sub_name, sec_name, term_name, teacher_name, c_type in enroll_rows:
             if s_id in enrollment_map:
@@ -1517,6 +1666,7 @@ async def list_academic_students(
 async def bulk_import_students(
     payload: StudentBulkImportRequest,
     admin_id: int = Depends(require_hod),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     """Bulk import students from CSV/roster, create accounts, link batch, and optionally enroll in courses/sections."""
@@ -1524,9 +1674,18 @@ async def bulk_import_students(
     batch = await db.get(Batch, payload.batch_id)
     if not batch:
         raise HTTPException(status_code=404, detail="Selected Batch ID does not exist.")
+    await _ensure_batch_in_scope(batch.id, current_user, db)
 
     # 2. Validate Course Offerings if provided (only enroll if explicitly selected)
     offering_ids = list(payload.course_offering_ids or [])
+    if offering_ids:
+        scope = offering_scope_predicate(current_user)
+        if scope is not None:
+            allowed_ids = set((await db.exec(
+                select(CourseOffering.id).where(CourseOffering.id.in_(offering_ids), scope)
+            )).all())
+            if allowed_ids != set(offering_ids):
+                raise HTTPException(status_code=404, detail="One or more course offerings are outside your academic scope.")
 
     # 3. Process students
     created_count = 0
@@ -1676,9 +1835,17 @@ async def unenroll_student_from_course(
     student_id: int,
     offering_id: int,
     admin_id: int = Depends(require_coordinator),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
-    """Unenroll a student from a specific course offering."""
+    """Unenroll a student from a specific course offering within the caller's scope."""
+    scope = offering_scope_predicate(current_user)
+    if scope is not None:
+        allowed = (await db.exec(
+            select(CourseOffering.id).where(CourseOffering.id == offering_id, scope).limit(1)
+        )).first()
+        if allowed is None:
+            raise HTTPException(status_code=404, detail="Course offering not found in your academic scope.")
     mapping = (await db.exec(
         select(StudentSubjectMap).where(
             StudentSubjectMap.student_id == student_id,
@@ -1700,7 +1867,7 @@ async def unenroll_student_from_course(
 @router.delete("/schools/{school_id}", status_code=status.HTTP_200_OK, tags=["Academic Flow - Hierarchy"])
 async def delete_school(
     school_id: int,
-    admin_id: int = Depends(require_hod),
+    admin_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_session)
 ):
     school = await db.get(School, school_id)
@@ -1719,7 +1886,7 @@ async def delete_school(
 @router.delete("/departments/{department_id}", status_code=status.HTTP_200_OK, tags=["Academic Flow - Hierarchy"])
 async def delete_department(
     department_id: int,
-    admin_id: int = Depends(require_hod),
+    admin_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_session)
 ):
     department = await db.get(Department, department_id)
@@ -1739,11 +1906,17 @@ async def delete_department(
 async def delete_programme(
     programme_id: int,
     admin_id: int = Depends(require_hod),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     programme = await db.get(Programme, programme_id)
     if not programme:
         raise HTTPException(status_code=404, detail="Programme not found.")
+    programme_scope = programme_scope_predicate(current_user)
+    if programme_scope is not None and (await db.exec(
+        select(Programme.id).where(Programme.id == programme_id, programme_scope).limit(1)
+    )).first() is None:
+        raise HTTPException(status_code=404, detail="Programme not found in your academic scope.")
 
     linked_specs = (await db.exec(select(Specialization).where(Specialization.programme_id == programme_id))).first()
     if linked_specs:
@@ -1758,11 +1931,17 @@ async def delete_programme(
 async def delete_specialization(
     specialization_id: int,
     admin_id: int = Depends(require_hod),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     specialization = await db.get(Specialization, specialization_id)
     if not specialization:
         raise HTTPException(status_code=404, detail="Specialization not found.")
+    programme_scope = programme_scope_predicate(current_user)
+    if programme_scope is not None and (await db.exec(
+        select(Programme.id).where(Programme.id == specialization.programme_id, programme_scope).limit(1)
+    )).first() is None:
+        raise HTTPException(status_code=404, detail="Specialization not found in your academic scope.")
 
     linked_batches = (await db.exec(select(Batch).where(Batch.specialization_id == specialization_id))).first()
     if linked_batches:
@@ -1777,11 +1956,13 @@ async def delete_specialization(
 async def delete_batch(
     batch_id: int,
     admin_id: int = Depends(require_hod),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     batch = await db.get(Batch, batch_id)
     if not batch:
         raise HTTPException(status_code=404, detail="Batch not found.")
+    await _ensure_batch_in_scope(batch.id, current_user, db)
 
     linked_students = (await db.exec(select(StudentProfile).where(StudentProfile.batch_id == batch_id))).first()
     if linked_students:
@@ -1800,11 +1981,17 @@ async def delete_batch(
 async def delete_section(
     section_id: int,
     admin_id: int = Depends(require_hod),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     section = await db.get(Section, section_id)
     if not section:
         raise HTTPException(status_code=404, detail="Section not found.")
+    section_scope = section_scope_predicate(current_user)
+    if section_scope is not None and (await db.exec(
+        select(Section.id).where(Section.id == section_id, section_scope).limit(1)
+    )).first() is None:
+        raise HTTPException(status_code=404, detail="Section not found in your academic scope.")
 
     linked_courses = (await db.exec(select(CourseOffering).where(CourseOffering.section_id == section_id))).first()
     if linked_courses:
@@ -1820,11 +2007,13 @@ async def delete_section(
 async def delete_semester(
     term_id: int,
     admin_id: int = Depends(require_hod),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     term = await db.get(AcademicTerm, term_id)
     if not term:
         raise HTTPException(status_code=404, detail="Academic Term not found.")
+    await _ensure_term_in_scope(term, current_user, db)
 
     if term.is_active:
         raise HTTPException(
@@ -1848,7 +2037,7 @@ async def delete_semester(
 @router.delete("/subjects/{subject_id}", status_code=status.HTTP_200_OK, tags=["HOD - Academic Setup"])
 async def delete_subject(
     subject_id: int,
-    admin_id: int = Depends(require_hod),
+    admin_id: int = Depends(require_admin),
     db: AsyncSession = Depends(get_session)
 ):
     subject = await db.get(Subject, subject_id)
@@ -1868,11 +2057,18 @@ async def delete_subject(
 async def delete_course_offering(
     course_offering_id: int,
     admin_id: int = Depends(require_coordinator),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     offering = await db.get(CourseOffering, course_offering_id)
     if not offering:
         raise HTTPException(status_code=404, detail="Course offering not found.")
+
+    scope = offering_scope_predicate(current_user)
+    if scope is not None and (await db.exec(
+        select(CourseOffering.id).where(CourseOffering.id == course_offering_id, scope).limit(1)
+    )).first() is None:
+        raise HTTPException(status_code=404, detail="Course offering not found in your academic scope.")
 
     # 1. Guard against deleting offerings that already have recorded attendance
     linked_sessions = (await db.exec(
@@ -1914,11 +2110,18 @@ async def reassign_teacher_to_offering(
     course_offering_id: int,
     payload: CourseOfferingReassign,
     admin_id: int = Depends(require_coordinator),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session)
 ):
     offering = await db.get(CourseOffering, course_offering_id)
     if not offering:
         raise HTTPException(status_code=404, detail="Course offering not found.")
+
+    scope = offering_scope_predicate(current_user)
+    if scope is not None and (await db.exec(
+        select(CourseOffering.id).where(CourseOffering.id == course_offering_id, scope).limit(1)
+    )).first() is None:
+        raise HTTPException(status_code=404, detail="Course offering not found in your academic scope.")
 
     new_teacher = await db.get(User, payload.teacher_id)
     if not new_teacher:
